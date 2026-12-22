@@ -4,9 +4,20 @@ War Thunder의 격납고, 사운드팩, 격추음, 스킨을 한 화면에서 �
 [War Thunder Live](https://live.warthunder.com)에 새 스킨이 올라오면 알려 주기도 합니다.
 화면 언어는 한국어와 영어입니다. (English below)
 
-![격추음 화면](screen-killsound.png)
+### 격납고 / Hangar
 
-![스킨 화면](screen-skins.png)
+![격납고 화면](screen-hangar.png)
+
+### 사운드팩 / Sound packs
+
+![사운드팩 화면](screen-sound.png)
+
+### 새 스킨 알림 / Skin alerts
+
+![새 스킨 알림 화면](screen-alerts.png)
+
+> 사진 속 격납고, 사운드팩, 스킨은 각 제작자가 만든 것이고 이 프로그램에 들어 있지 않습니다.
+> The hangars, sound packs and skins in the pictures belong to their authors and are not included.
 
 ## 할 수 있는 것
 
