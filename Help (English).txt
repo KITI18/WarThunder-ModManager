@@ -1,0 +1,54 @@
+﻿War Thunder Mod Manager
+=======================
+
+Start: 워썬더모드매니저.exe in the folder you extracted (extract the zip first).
+If the game is not found the first time, you are asked for the War Thunder folder (the one with config.blk).
+Language: gear button at the top right -> 한국어 / English -> Save.
+
+■ How to use it
+  1. Close the game.
+  2. Choose a hangar, sound pack or kill sound from the menu on the left.
+  3. Press [Apply] once at the bottom to put all your changes in the game.
+  • An orange status line at the bottom means some changes are not applied yet.
+
+■ Hangar
+  • Click the circle, or double-click a row, to choose that hangar.
+  • New hangar: [+ Add hangar] under the list → a zip file or an extracted folder (extract rar/7z first).
+  • If the hangar does not change, set the hangar to default in the game's settings (event hangars override it).
+  • Preview picture: preview.jpg in the hangar's folder
+
+■ Sound Packs
+  • Click the box to turn a pack on or off. Several can be on, but only one of those that change the same files.
+  • [Game default sound] at the top, or [Turn all off], goes back to the original sounds (kill sound included).
+  • Turn on the custom sound mod option in the game's sound settings. 'Sound modification enabled' at the top right of the hangar means it works.
+  • This program does what mod readmes ask for: creating the mod folder, editing config.blk, and lines such as useLoopsForGunSound.
+
+■ Kill Sound
+  • Click a row to choose it, or ▶ on the left to listen. [Add file] adds your own wav file.
+  • [No change] = War Thunder's own kill sound, [Sound pack default] = the kill sound of the pack that is on. Both keep their original volume.
+  • All other kill sounds are added at the same volume, and the preview plays at about that volume.
+
+■ Skins
+  • Drop skin zip files on the Skins page. They are sorted into one folder per vehicle (e.g. F-15EX_Name) in the game's UserSkins folder. The game can stay open.
+  • A skin for several vehicles gets one folder per vehicle, but identical picture files use disk space only once.
+  • Press refresh (↻) next to the user skins in the game's customization screen to see them. Name in the list = folder name.
+  • Extract rar/7z files first, then use [+ Add skin → folder].
+
+■ Skin Alerts
+  • Vehicles with alerts on are checked on War Thunder Live every 30 minutes, and you are told when a new skin appears. Add vehicles with [+ Add vehicle].
+  • Switch between [All], [Air] and [Ground], then click a nation or vehicle to see only its skins. The number is the skin count, ↓ is downloads.
+  • The list starts with the last month. Choose a vehicle and scroll down to load older skins.
+  • Full screen (button at the top right, or F11) shows skins as large picture cards. Esc goes back.
+  • Skins you have enlarged turn grey, so you can tell what you have already seen.
+  • [Newest] and [Most downloaded] change the order. With a vehicle chosen, [Most downloaded] covers the whole site.
+  • With a vehicle chosen, [Turn alerts off] appears at the top right. Vehicles with alerts off have a dimmed name. ✕ = remove from the list.
+  • Double-click a skin to enlarge it (← → other pictures, Esc closes). [Open website] opens its post on War Thunder Live.
+  • After you close the window it stays as an icon at the right of the taskbar and keeps checking. To close it completely, right-click the icon → Exit.
+  • Alerts are held during a battle and shown afterwards.
+  • Files are downloaded only when you press [Install], and sorted into folders per vehicle.
+  • Skins whose author did not tag the vehicle may not be found.
+
+■ Other
+  • The gear button at the top right changes the language, the game folder, and the hangar, sound pack and kill sound folders.
+  • If a game update resets your settings, the status line shows it. Press [Apply] again.
+  • The settings and files from before each change are kept in 격납고\backup (hangar) and 사운드\backup (sound), up to the last 20.
