@@ -128,6 +128,14 @@ static class Program
             Application.Run(f);
             return;
         }
+        // 점검용: --skin-view-test <결과 앞 이름>  (스킨을 지우므로 가짜 게임 폴더에서만: 그 안에 skin-view-test.ok 파일이 있어야 돈다)
+        if (args.Length == 3 && args[1] == "--skin-view-test")
+        {
+            MainForm.NoActivate = MainForm.TrayTest = true; string res = "";
+            var sf = new MainForm { StartPosition = FormStartPosition.Manual, Location = new Point(-6000, -6000), ShowInTaskbar = false };
+            sf.Shown += delegate { try { res = sf.TestSkins(args[2]); } catch (Exception ex) { res = "예외 " + ex; } sf.TestExit(); };
+            Application.Run(sf); File.WriteAllText(args[2] + ".txt", res, new UTF8Encoding(false)); return;
+        }
         // 점검용: --tray-test <결과.txt>  (화면 밖에서: 닫기 -> 숨기기 -> 두 번째 실행 -> 다시 보이기 -> 종료)
         // --full-test <결과.txt> <유닛>: 전체화면
         if (args.Length == 4 && args[1] == "--full-test")
@@ -144,6 +152,22 @@ static class Program
             var of = new MainForm { StartPosition = FormStartPosition.Manual, Location = new Point(-6000, -6000), ShowInTaskbar = false };
             of.Shown += delegate { try { res = of.TestOlder(args[2], args[3], int.Parse(args[4]), args[5] == "dl"); } catch (Exception ex) { res = "예외 " + ex; } of.TestExit(); };
             Application.Run(of); File.WriteAllText(args[2], res, new UTF8Encoding(false)); return;
+        }
+        // --twin-test <결과.txt> <유닛>: 닮은 기체도 보기
+        if (args.Length == 4 && args[1] == "--twin-test")
+        {
+            MainForm.NoActivate = MainForm.TrayTest = true; string res = "";
+            var wf = new MainForm { StartPosition = FormStartPosition.Manual, Location = new Point(-6000, -6000), ShowInTaskbar = false };
+            wf.Shown += delegate { try { res = wf.TestTwin(args[2], args[3]); } catch (Exception ex) { res = "예외 " + ex; } wf.TestExit(); };
+            Application.Run(wf); File.WriteAllText(args[2], res, new UTF8Encoding(false)); return;
+        }
+        // --pick-test <결과.txt> <닮은 기체가 있는 유닛> <없는 유닛>: 닮은 기체 고르기 (내 설정을 쓰므로 복사본에서만)
+        if (args.Length == 5 && args[1] == "--pick-test")
+        {
+            MainForm.NoActivate = MainForm.TrayTest = true; string res = "";
+            var pf = new MainForm { StartPosition = FormStartPosition.Manual, Location = new Point(-6000, -6000), ShowInTaskbar = false };
+            pf.Shown += delegate { try { res = pf.TestPick(args[2], args[3], args[4]); } catch (Exception ex) { res = "예외 " + ex; } pf.TestExit(); };
+            Application.Run(pf); File.WriteAllText(args[2], res, new UTF8Encoding(false)); return;
         }
         if (args.Length == 3 && args[1] == "--tray-test")
         {
@@ -918,7 +942,7 @@ static class HangarCore
         string tmp = Path.Combine(Path.GetTempPath(), "hangar_check_" + DateTime.Now.Ticks);
         try
         {
-            ZipFile.ExtractToDirectory(zip, tmp, Encoding.GetEncoding(936));
+            Zips.Extract(zip, tmp);
             string src = Path.GetFullPath(tmp).TrimEnd('\\');
             var cands = FindHangarBlks(src);
             var sb = new StringBuilder();
@@ -962,9 +986,115 @@ static class HangarCore
 //  - 스킨 폴더 = .blk 가 들어 있는 폴더. 그 안의 blk 를 기체(유닛 이름 -> 기체 계열)별로 묶어 계열마다 폴더 하나
 //  - 텍스처 등 나머지 파일은 첫 폴더에 복사하고 다른 계열 폴더에는 하드 링크 (디스크 자리 한 번만)
 //  - blk 가 없는 스킨은 폴더 하나 그대로 (텍스처 이름으로 기체를 알 수 있으면 앞에 붙임)
+// 스킨 하나가 들어가는 분류 (나라 / 기체). 여러 나라 기체용 스킨은 여러 개
+// 압축 풀기. zip 안의 파일 이름은 만든 사람 컴퓨터의 언어로 적혀 있고 (중국어, 일본어, 한국어, 러시아어 등) 어느 언어인지는 적혀 있지 않다.
+// 글자를 보고 알아내서 읽고, 윈도우에서 쓸 수 없는 글자는 _ 로 바꾼다. 이름 하나 때문에 전체를 못 넣는 일이 없게 한다
+static class Zips
+{
+    const string KoOften = "이가다는을를의에스킨트드기한국공군사도색위장비행전투용버인리아라나지하고자시부정수대제일과원본모양검은금흰빨강파랑노란독호복새폴더미날개동체흑룡탄연료탱꼬엔진무늬설명서종합주야간표시마크글자안내오우조석황";
+    const string ZhOften = "的中国空军涂装皮肤战机改版本号黑白红蓝色金银龙虎飞行队海陆迷彩美苏德日英法自制最终测试新旧高清主炮导弹副油箱武器材质法线贴图文件夹一二三四五六七八九十大小天地人之王者神魔女少原创公用无有子明星月";
+
+    // 언어가 적혀 있지 않은 이름들(raw)을 어느 언어로 읽을지. refs = 스킨 설정에 적힌 글: 거기 나오는 이름과 맞는 언어가 있으면 그것
+    public static int Guess(List<byte[]> raw, string refs)
+    {
+        int best = 866; double top = double.MinValue;
+        foreach (int cp in new[] { 65001, 936, 932, 949, 866 })
+        {
+            var enc = Encoding.GetEncoding(cp, EncoderFallback.ReplacementFallback, DecoderFallback.ExceptionFallback);
+            double sum = 0; int bytes = 0;
+            try
+            {
+                foreach (var r in raw)
+                {
+                    string s = enc.GetString(r), last = s.TrimEnd('/', '\\').Split('/', '\\').Last();
+                    if (refs != "" && last.Any(c => c > 127) && refs.IndexOf(last, StringComparison.OrdinalIgnoreCase) >= 0) sum += 100000;
+                    int hangul = s.Count(c => c >= '\uAC00' && c <= '\uD7A3');
+                    for (int i = 0; i < s.Length; i++)
+                        if (s[i] > 127) { var b = enc.GetBytes(s.Substring(i, 1)); bytes += b.Length; sum += b.Length * Score(cp, s, i, b, hangul); }
+                }
+            }
+            catch (DecoderFallbackException) { continue; }
+            double k = sum / Math.Max(1, bytes); if (cp == 65001 && bytes > 2 && k >= 0.5) k += 10;   // UTF-8 은 우연히 맞기 어렵다
+            if (k > top) { top = k; best = cp; }
+        }
+        return best;
+    }
+    // 이 글자가 그 언어에서 얼마나 흔한 글자인지 (1 안팎 = 흔함, 0 아래 = 잘못 읽은 것)
+    static double Score(int cp, string s, int i, byte[] b, int hangul)
+    {
+        char c = s[i]; int h = b[0], l = b.Length > 1 ? b[1] : 0;
+        if (c >= '\uE000' && c <= '\uF8FF' || c < 160) return -1;
+        switch (cp)
+        {
+            case 65001: return b.Length > 2 || char.IsSurrogate(c) || c < '\u0250' || c >= '\u0386' && c <= '\u03CE' || c >= '\u0400' && c <= '\u04FF' ? 0.5 : -1;
+            case 936:
+                if (l < 0xA1 || h < 0xA1) return 0.3;   // 드문 한자
+                if (h >= 0xB0 && h <= 0xD7) return ZhOften.IndexOf(c) >= 0 ? 1.15 : 0.95;
+                return h >= 0xD8 && h <= 0xF7 ? 0.35 : h <= 0xA3 ? 0.6 : h <= 0xA5 ? 0.9 : 0.1;
+            case 932:
+                if (b.Length == 1) return 0.1;   // 반각 가타카나
+                if (c >= '\u3041' && c <= '\u30FE') return 1.1;
+                return h >= 0x88 && h <= 0x97 || h == 0x98 && l <= 0x72 ? 0.75 : h >= 0x98 ? 0.15 : 0.5;
+            case 949:
+                if (c >= '\uAC00' && c <= '\uD7A3') return l < 0xA1 || h < 0xB0 || h > 0xC8 ? 0 : (KoOften.IndexOf(c) >= 0 ? 1.15 : 0.78) + Math.Min(hangul, 6) * 0.02;
+                return h >= 0xA1 && h <= 0xA3 ? 0.5 : -0.5;   // 한글 이름에 한자는 거의 없다
+            case 866:
+                if (c < '\u0400' || c > '\u045F') return -0.5;
+                char p = i > 0 ? s[i - 1] : ' ', n = i + 1 < s.Length ? s[i + 1] : ' '; bool up = char.IsUpper(c);
+                if (p < 128 && char.IsLetter(p) || n < 128 && char.IsLetter(n)) return 0.2;
+                int from = i, to = i; while (from > 0 && s[from - 1] >= '\u0400' && s[from - 1] <= '\u045F') from--; while (to + 1 < s.Length && s[to + 1] >= '\u0400' && s[to + 1] <= '\u045F') to++;
+                if (to - from < 2) return 0.25;   // 두 글자 이하는 우연히 맞기 쉽다
+                return up && char.IsLower(p) ? 0.1 : up ? 0.7 : 0.95;
+        }
+        return 0.5;
+    }
+    static ZipArchive OpenRead(string zip)
+    {
+        var raw = new List<byte[]>(); var refs = new StringBuilder(); var latin = Encoding.GetEncoding(28591);
+        using (var a = ZipFile.Open(zip, ZipArchiveMode.Read, latin))   // 바이트를 그대로 읽는다. 언어가 적혀 있는 이름은 여기서 이미 제대로 나온다
+        {
+            foreach (var e in a.Entries) if (e.FullName.Any(c => c > 127) && e.FullName.All(c => c < 256)) raw.Add(latin.GetBytes(e.FullName));
+            if (raw.Count > 0) foreach (var e in a.Entries.Where(x => x.FullName.EndsWith(".blk", StringComparison.OrdinalIgnoreCase) && x.Length < 200000).Take(50))
+                using (var r = new StreamReader(e.Open(), Encoding.UTF8)) refs.Append(r.ReadToEnd()).Append('\n');
+        }
+        return ZipFile.Open(zip, ZipArchiveMode.Read, Encoding.GetEncoding(raw.Count == 0 ? 65001 : Guess(raw, refs.ToString())));
+    }
+    // 안전한 상대 경로. 쓸 수 없는 이름이면 ""
+    public static string SafePath(string name)
+    {
+        var bad = Path.GetInvalidFileNameChars(); var res = new List<string>();
+        foreach (var x in name.Split('/', '\\'))
+        {
+            if (x.Trim() == "..") return "";   // 폴더 밖으로 나가려는 이름
+            string s = new string(x.Select(c => bad.Contains(c) ? '_' : c).ToArray()).TrimEnd(' ', '.');
+            if (s != "") res.Add(s);
+        }
+        return string.Join("\\", res);
+    }
+    public static void Extract(string zip, string dir)
+    {
+        Directory.CreateDirectory(dir);
+        using (var a = OpenRead(zip))
+            foreach (var e in a.Entries)
+            {
+                string rel = SafePath(e.FullName); if (rel == "") continue;
+                string t = Path.Combine(dir, rel);
+                if (e.FullName.EndsWith("/") || e.FullName.EndsWith("\\")) { Directory.CreateDirectory(t); continue; }
+                Directory.CreateDirectory(Path.GetDirectoryName(t));
+                string t0 = t; for (int i = 2; File.Exists(t); i++) t = Path.Combine(Path.GetDirectoryName(t0), Path.GetFileNameWithoutExtension(t0) + "_" + i + Path.GetExtension(t0));
+                e.ExtractToFile(t);
+            }
+    }
+}
+
+class SkinTag { public int Kind; public string Nation, Fam; }   // Kind: 0 모름 1 공중 2 지상
+// 스킨 화면 왼쪽의 기체 줄 (나라 줄은 KindRow)
+class FamRow { public string Nation, Fam; public override string ToString() { return Fam; } }
+
 class SkinEntry
 {
     public string Name, Dir;
+    public List<SkinTag> Tags = new List<SkinTag>();
     public List<string> Units = new List<string>(), Fams = new List<string>();
     public override string ToString() { return Name; }
 }
@@ -979,7 +1109,7 @@ static class SkinCore
         { "^f_14a", "F-14A" }, { "^f_14b", "F-14B" }, { "^f_14d", "F-14D" }, { "^f_16c", "F-16C" }, { "^f_16a", "F-16A" }, { "^f_35i", "F-35I" }, { "^f_35a", "F-35A" },
         { "^cf_188", "CF-188A" }, { "^fa_18a", "FA-18A" }, { "^fa_18c", "FA-18C" }, { "^ef_2000", "EF-2000" },
         { "^j_11", "J-11" }, { "^j_16", "J-16" }, { "^su_27", "Su-27" }, { "^su_30", "Su-30" }, { "^su_33", "Su-33" }, { "^su_35s", "Su-35S" },
-        { "^mig_29", "MiG-29" }, { "^mirage_f1c", "Mirage-F1C" }, { "^rafale_c", "Rafale-C" }, { "^rafale_eg", "Rafale-EG" }, { "^saab_ja37", "JA37DI" },
+        { "^mig_29", "MiG-29" }, { "^mirage_f1c", "Mirage-F1C" }, { "^rafale_c", "Rafale-C" }, { "^rafale_m", "Rafale-M" }, { "^rafale_eg", "Rafale-EG" }, { "^saab_ja37", "JA37DI" },
         { "^us_m1a1_aim", "M1A1-AIM" }, { "^us_m1a1_hc_usmc", "M1A1-HC-USMC" }, { "^us_m1a1_hc", "M1A1-HC" }, { "^us_m1a1", "M1A1" },
         { "^us_m1a2_sep2", "M1A2-SEPv2" }, { "^us_m1a2_sep", "M1A2-SEP" }, { "^us_m1a2", "M1A2" }, { "^us_hstv_l", "HSTV-L" } };
     static readonly string[] Countries = { "us", "germ", "ger", "ussr", "rus", "uk", "fr", "it", "jp", "cn", "ch", "sw", "il", "isr" };
@@ -1025,7 +1155,72 @@ static class SkinCore
         return fam + "_" + name;
     }
 
-    public class Part { public string SrcDir, Name, Family, Folder; public List<string> Blks = new List<string>(); }
+    public class Part { public string SrcDir, Name, Family, Folder; public List<string> Blks = new List<string>(); public Dictionary<string, string> Extra = new Dictionary<string, string>(); }   // Extra = 새로 만들어 넣을 기체 파일 (유닛 코드 -> 내용)
+
+    // ---------- 닮은 기체 스킨을 내 기체에 맞추기 ----------
+    // 게임에 들어 있는 비행기 그림 이름들 (aircrafts\*.dxp.bin 앞부분의 이름표). 읽지 못하면 빈 것
+    static HashSet<string> gameTex; static string gameTexDir;
+    public static HashSet<string> GameTex(string gameDir)
+    {
+        if (gameTex != null && gameTexDir == gameDir) return gameTex;
+        var r = new HashSet<string>(StringComparer.OrdinalIgnoreCase); string d = Path.Combine(gameDir, "content", "base", "res", "aircrafts");
+        try
+        {
+            if (Directory.Exists(d)) foreach (var f in Directory.GetFiles(d, "*.dxp.bin"))
+                using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    var h = new byte[48]; if (fs.Read(h, 0, 48) < 48 || Encoding.ASCII.GetString(h, 0, 4) != "DxP2") continue;
+                    int end = BitConverter.ToInt32(h, 32) + 16; if (end < 48 || end > 20000000 || end > fs.Length) continue;
+                    var b = new byte[end]; fs.Position = 0; int n = 0, k; while (n < end && (k = fs.Read(b, n, end - n)) > 0) n += k;
+                    foreach (Match m in Regex.Matches(Encoding.ASCII.GetString(b, 0, n), @"([A-Za-z0-9_\-]+)\*")) r.Add(m.Groups[1].Value);
+                }
+        }
+        catch { }
+        gameTexDir = gameDir; return gameTex = r;
+    }
+    static readonly Regex FromTo = new Regex("from:t\\s*=\\s*\"([^\"]+)\"\\s*;?\\s*to:t\\s*=\\s*\"([^\"]*)\"", RegexOptions.IgnoreCase);
+    // from 기체의 blk 내용 -> want 기체용 내용. 맞출 수 없으면 null
+    public static string FitBlk(string text, string dir, string from, string want, HashSet<string> tex)
+    {
+        Twin a, b; if (!AlertCore.Twins.TryGetValue(from, out a) || !AlertCore.Twins.TryGetValue(want, out b)) return null;
+        bool same = b.Same.Contains(from); if (!AlertCore.FitsOf(want).Contains(from)) return null;
+        var list = FromTo.Matches(text).Cast<Match>().Select(m => new[] { m.Groups[1].Value.TrimEnd('*').ToLowerInvariant(), m.Groups[2].Value }).ToList(); if (list.Count == 0) return null;
+        var has = new HashSet<string>(list.Select(x => x[0])); var add = new StringBuilder();
+        foreach (var x in list)
+        {
+            string pre = a.Bases.Where(q => x[0].StartsWith(q + "_")).OrderByDescending(q => q.Length).FirstOrDefault(); if (pre == null) continue;
+            string tail = x[0].Substring(pre.Length); bool main = tail == "_c" || tail == "_n";
+            if (!same && !File.Exists(Path.Combine(dir, x[1]))) continue;
+            foreach (var q in b.Bases)
+            {
+                string nm = q + tail; if (has.Contains(nm) || !(tex.Contains(nm) || tex.Count == 0 && main)) continue;   // 게임에 있는 그림만
+                has.Add(nm); add.Append("\r\nreplace_tex{\r\n  from:t=\"" + nm + "*\"\r\n  to:t=\"" + x[1] + "\"\r\n}\r\n");
+            }
+        }
+        // 모양만 닮은 기체는 몸통 그림이 옮겨졌을 때만. 모델이 같으면 원래 이름 그대로도 나온다
+        if (!same && !b.Bases.Any(q => has.Contains(q + "_c"))) return null;
+        return text.TrimEnd() + "\r\n" + add;
+    }
+    // want 용 기체 파일이 없는 스킨에 만들어 붙인다. 쓴 원래 기체 코드를 돌려준다 (못 맞추면 null)
+    public static string Fit(List<Part> parts, string want, string gameDir)
+    {
+        Twin w; if (!AlertCore.Twins.TryGetValue(want, out w)) return null;
+        string used = null; var order = AlertCore.FitsOf(want); string fam = Family(want); var tex = GameTex(gameDir);
+        foreach (var dir in parts.Select(x => x.SrcDir).Distinct(StringComparer.OrdinalIgnoreCase).ToList())
+        {
+            var mine = parts.Where(x => SameDir(x.SrcDir, dir)).ToList();
+            var c = mine.SelectMany(x => x.Blks.Select(b => new { P = x, B = b, U = Path.GetFileNameWithoutExtension(b).ToLowerInvariant() })).Where(x => order.Contains(x.U)).OrderBy(x => order.IndexOf(x.U)).ToList();
+            foreach (var x in c)
+            {
+                string t = FitBlk(File.ReadAllText(x.B), dir, x.U, want, tex); if (t == null) continue;
+                var p = mine.FirstOrDefault(y => y.Family == fam);
+                if (p == null) { p = new Part { SrcDir = dir, Name = x.P.Name, Family = fam, Folder = FolderName(fam, x.P.Name, 2) }; parts.Insert(0, p); }
+                p.Extra[want] = t; if (used == null) used = x.U; break;
+            }
+        }
+        if (used != null) NumberFolders(parts);
+        return used;
+    }
 
     static bool SameDir(string a, string b) { return string.Equals(a.TrimEnd('\\'), b.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase); }
     static bool Under(string d, string parent) { return d.StartsWith(parent.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase); }
@@ -1073,26 +1268,44 @@ static class SkinCore
             foreach (var g in groups)
                 parts.Add(new Part { SrcDir = d, Name = nm, Family = g.Key, Blks = g.ToList(), Folder = FolderName(g.Key, nm, groups.Count) });
         }
-        // 다른 스킨 폴더끼리 이름이 같아지면 번호
+        NumberFolders(parts);
+        return parts;
+    }
+    // 다른 스킨 폴더끼리 이름이 같아지면 번호
+    static void NumberFolders(List<Part> parts)
+    {
         foreach (var g in parts.GroupBy(p => p.Folder, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
         {
             int i = 1; foreach (var p in g) { if (i > 1) p.Folder += "_" + i; i++; }
         }
-        return parts;
     }
 
+    // a 폴더의 파일이 b 폴더에 모두 똑같이 있나
+    static bool AllIn(string a, string b)
+    {
+        var fs = Directory.GetFiles(a, "*", System.IO.SearchOption.AllDirectories).Select(f => new { A = new FileInfo(f), B = new FileInfo(Path.Combine(b, f.Substring(a.Length + 1))) }).ToList();
+        if (fs.Any(x => !x.B.Exists || x.A.Length != x.B.Length)) return false;
+        byte[] p = new byte[1 << 20], q = new byte[1 << 20];
+        foreach (var x in fs) using (var s = x.A.OpenRead()) using (var t = x.B.OpenRead())
+        {
+            int n; while ((n = Fill(s, p)) > 0) { if (Fill(t, q) != n) return false; for (int i = 0; i < n; i++) if (p[i] != q[i]) return false; }
+        }
+        return true;
+    }
+    static int Fill(Stream s, byte[] b) { int n = 0, k; while (n < b.Length && (k = s.Read(b, n, b.Length - n)) > 0) n += k; return n; }
     // replace = 같은 이름 폴더가 있으면 휴지통으로 보내고 바꿈, 아니면 "_2" 같은 새 이름
-    public static void Install(List<Part> parts, string userSkins, bool replace)
+    // reuse = 같은 이름 폴더에 똑같은 파일이 이미 다 있으면 새로 만들지 않고 그 폴더를 그대로 쓴다
+    public static void Install(List<Part> parts, string userSkins, bool replace, bool reuse = false)
     {
         Directory.CreateDirectory(userSkins);
         var first = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);   // 원본 파일 -> 처음 복사한 곳 (하드 링크 원본)
         var allDirs = parts.Select(p => p.SrcDir).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var moves = new List<KeyValuePair<string, string>>();
+        var moves = new List<KeyValuePair<string, string>>(); var drop = new HashSet<string>();
         try
         {
             foreach (var p in parts)
             {
-                string dst = Path.Combine(userSkins, p.Folder);
+                string dst = Path.Combine(userSkins, p.Folder), dst0 = dst;
                 if (Directory.Exists(dst))
                 {
                     if (replace) FileSystem.DeleteDirectory(dst, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
@@ -1108,7 +1321,7 @@ static class SkinCore
                     if (allDirs.Any(o => !SameDir(o, p.SrcDir) && Under(o, p.SrcDir) && (SameDir(fd, o) || Under(fd, o)))) continue;   // 안에 들어 있는 다른 스킨
                     bool atRoot = SameDir(fd, p.SrcDir);
                     string ext = Path.GetExtension(f).ToLowerInvariant();
-                    if (atRoot && ext == ".blk" && p.Blks.Count > 0 && !p.Blks.Contains(f, StringComparer.OrdinalIgnoreCase)) continue;   // 다른 기체 blk
+                    if (atRoot && ext == ".blk" && p.Blks.Count + p.Extra.Count > 0 && !p.Blks.Contains(f, StringComparer.OrdinalIgnoreCase)) continue;   // 다른 기체 blk
                     if (atRoot && DocExt.Contains(ext)) continue;   // 설명서
                     if (RunExt.Contains(ext)) continue;   // 스킨에 필요 없는 실행 파일은 넣지 않는다
                     string t = Path.Combine(stage, f.Substring(p.SrcDir.Length + 1));
@@ -1118,13 +1331,63 @@ static class SkinCore
                     File.Copy(f, t, true);
                     if (ext != ".blk" && !first.ContainsKey(f)) first[f] = t;
                 }
+                if (reuse) for (int i = 1; i < 100; i++)
+                {
+                    string old = i == 1 ? dst0 : dst0 + "_" + i; if (!Directory.Exists(old) || !AllIn(stage, old)) { if (i > 1 && !Directory.Exists(old)) break; continue; }
+                    p.Folder = Path.GetFileName(old); drop.Add(stage); break;
+                }
+                // 맞춰서 만든 기체 파일: 있던 폴더를 그대로 쓰면 없는 것만 보탠다
+                bool keep = drop.Contains(stage); string to = keep ? Path.Combine(userSkins, p.Folder) : stage;
+                foreach (var kv in p.Extra) { string t = Path.Combine(to, kv.Key + ".blk"); if (!keep || !File.Exists(t)) File.WriteAllText(t, kv.Value, new UTF8Encoding(false)); }
             }
-            foreach (var m in moves) Directory.Move(m.Key, m.Value);
+            foreach (var m in moves) if (drop.Contains(m.Key)) Directory.Delete(m.Key, true); else Directory.Move(m.Key, m.Value);
         }
         catch
         {
             foreach (var m in moves) try { if (Directory.Exists(m.Key)) Directory.Delete(m.Key, true); } catch { }
             throw;
+        }
+    }
+
+    static readonly Dictionary<string, string> PrefixNation = new Dictionary<string, string> {
+        { "us", "미국" }, { "germ", "독일" }, { "ussr", "소련" }, { "uk", "영국" }, { "jp", "일본" }, { "cn", "중국" }, { "it", "이탈리아" }, { "fr", "프랑스" }, { "sw", "스웨덴" }, { "il", "이스라엘" } };
+    // 화면에 보일 기체 이름. 폴더 이름에 쓰는 계열과 같고, Su-30 은 나라마다 다른 기체라 끝까지 적는다 (su_30mkk -> Su-30MKK)
+    static string TreeFam(string u)
+    {
+        var m = Regex.Match(u, @"^su_30([a-z0-9]+)(_|$)"); if (m.Success) return "Su-30" + m.Groups[1].Value.ToUpperInvariant();
+        string f = Family(u), n;
+        if (f == u && (Lang.En ? AlertCore.EnNames : AlertCore.KoNames).TryGetValue(u, out n)) return n;
+        return f;
+    }
+    // 스킨 -> 나라/기체. 기체 파일(blk) 이름, 없으면 그림 파일 이름, 그것도 모르면 폴더 이름으로 찾는다
+    static void MakeTags(SkinEntry e)
+    {
+        var known = AlertCore.Nations; var us = e.Units.Select(u => u.ToLowerInvariant()).ToList();
+        var use = us.Where(u => known.ContainsKey(u) || KnownFamily(u) != null).ToList();
+        if (use.Count == 0 && us.Count > 0)   // 이름표에 없는 새 기체: 스킨 파일이 맞을 때만
+            foreach (var b in Directory.GetFiles(e.Dir, "*.blk", System.IO.SearchOption.AllDirectories))
+                if (new FileInfo(b).Length < 200000 && File.ReadAllText(b).IndexOf("replace_tex", StringComparison.OrdinalIgnoreCase) >= 0) use.Add(Path.GetFileNameWithoutExtension(b).ToLowerInvariant());
+        if (use.Count == 0 && us.Count == 0)
+        {
+            foreach (var f in Directory.GetFiles(e.Dir))
+            {
+                string x = Path.GetExtension(f).ToLowerInvariant(); if (x != ".dds" && x != ".tga") continue;
+                string s = Regex.Replace(Path.GetFileNameWithoutExtension(f).ToLowerInvariant(), @"_(c|n|ao|dmg|c_uhq|n_uhq|c_hq|n_hq)$", "");
+                if (known.ContainsKey(s)) use.Add(s);
+            }
+            if (use.Count == 0)
+            {
+                string head = ""; string best = null;
+                foreach (var w in e.Name.Split('_', ' ')) { head += Norm(w); string hit = head == "" ? null : known.Keys.FirstOrDefault(k => Norm(k) == head); if (hit != null) best = hit; }
+                if (best != null) use.Add(best);
+            }
+        }
+        foreach (var u in use.Distinct())
+        {
+            string nat, pre = u.Split('_')[0]; bool land = AlertCore.Grounds.Contains(u);
+            if (!known.TryGetValue(u, out nat)) { if (PrefixNation.TryGetValue(pre, out nat)) land = true; else nat = "기타"; }
+            string fam = TreeFam(u); int kind = land ? 2 : 1;
+            if (!e.Tags.Any(t => t.Kind == kind && t.Nation == nat && t.Fam == fam)) e.Tags.Add(new SkinTag { Kind = kind, Nation = nat, Fam = fam });
         }
     }
 
@@ -1147,6 +1410,8 @@ static class SkinCore
                 }
             }
             catch { }
+            try { MakeTags(e); } catch { }
+            if (e.Tags.Count == 0) e.Tags.Add(new SkinTag { Nation = "기타", Fam = Lang.T("기체 모름", "Unknown vehicle") });
             res.Add(e);
         }
         return res.OrderBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
@@ -1163,8 +1428,7 @@ static class SkinCore
             {
                 baseName = Path.GetFileNameWithoutExtension(input);
                 tmp = Path.Combine(Path.GetTempPath(), "wtsel_skintest_" + DateTime.Now.Ticks);
-                try { ZipFile.ExtractToDirectory(input, tmp, Encoding.GetEncoding(936)); }
-                catch { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); ZipFile.ExtractToDirectory(input, tmp, Encoding.Default); }
+                Zips.Extract(input, tmp);
                 src = tmp;
             }
             var parts = Plan(src, baseName);
@@ -1632,6 +1896,7 @@ partial class MainForm : Form
 
     public void ShowPage(int i)
     {
+        if (i == AlertPage) SyncInstalled();
         if (i < 0 || i >= pages.Length) return;
         if (i != curPage) ReadAll();
         curPage = i;
@@ -2154,12 +2419,7 @@ partial class MainForm : Form
         Cursor = Cursors.WaitCursor;
         try
         {
-            try { ZipFile.ExtractToDirectory(zip, tmp, Encoding.GetEncoding(936)); }   // 중국 모드: 이름이 GBK
-            catch
-            {
-                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
-                ZipFile.ExtractToDirectory(zip, tmp, Encoding.Default);
-            }
+            Zips.Extract(zip, tmp);
             Cursor = Cursors.Default;
             AddHangarFrom(tmp, Path.GetFileNameWithoutExtension(zip));
         }
@@ -2234,6 +2494,10 @@ partial class MainForm : Form
     // =================================================================
     DarkList skList; Header skHead; Label skInfo; TextBox skFilter; Button skOpenBtn, skRenBtn, skDelBtn;
     List<SkinEntry> skAll = new List<SkinEntry>();
+    // 왼쪽 분류 (새 스킨 알림과 같은 방식): 위 단추 = skKind, 고른 줄 = skNation / skFam (null = 전체)
+    DarkList skTree; Button[] skKinds; Panel skDrop; TableLayoutPanel skTable; int skKind; string skNation, skFam; bool fillingSkins;
+    readonly Dictionary<object, int> skCount = new Dictionary<object, int>();
+    public static Func<Form, string, bool> AskDelete = (f, s) => MessageBox.Show(f, s, f.Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;   // 점검 때 바꿔 끼운다
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
     string UserSkinsDir { get { return Path.Combine(gameDir, "UserSkins"); } }
 
@@ -2252,31 +2516,50 @@ partial class MainForm : Form
     Panel BuildSkinPage()
     {
         var page = new Panel { BackColor = CBg };
-        var left = new Panel { Dock = DockStyle.Left, Width = S(310), BackColor = CPanel };
-        skList = NewList(S(44));
+        var left = new Panel { Dock = DockStyle.Left, Width = S(300), BackColor = CPanel };
+        skList = NewList(S(42));
         skList.DrawItem += DrawSkinItem;
-        skList.SelectedIndexChanged += delegate { ShowSkin(); };
+        skList.SelectedIndexChanged += delegate { if (!fillingSkins) ShowSkin(); };
         skList.DoubleClick += delegate { OpenSkinFolder(); };
+        skList.Intercept = delegate (int i, int x)
+        {
+            if (x < skList.ClientSize.Width - S(38)) return false;
+            skList.SelectedIndex = i; BeginInvoke((Action)delegate { Safe(RemoveSkin); }); return true;   // ✕
+        };
+        skList.KeyDown += delegate (object s, KeyEventArgs e) { if (e.KeyCode == Keys.Delete) { e.Handled = true; Safe(RemoveSkin); } };
+        skTree = NewList(S(36)); skTree.Font = new Font("맑은 고딕", 10f);
+        skTree.DrawItem += DrawSkinCat;
+        skTree.SelectedIndexChanged += delegate { if (!fillingSkins) PickSkinCat(skTree.SelectedItem); };
+        var kinds = new TableLayoutPanel { Dock = DockStyle.Top, Height = S(48), ColumnCount = 3, RowCount = 1, Padding = new Padding(S(7), S(4), S(7), S(6)) };
+        skKinds = new[] { Btn(Lang.T("전체", "All"), delegate { SetSkinKind(0); }, S(70)), Btn(Lang.T("공중", "Air"), delegate { SetSkinKind(1); }, S(70)), Btn(Lang.T("지상", "Ground"), delegate { SetSkinKind(2); }, S(70)) };
+        for (int i = 0; i < 3; i++) { kinds.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.3f)); skKinds[i].Dock = DockStyle.Fill; skKinds[i].Margin = new Padding(S(3), 0, S(3), 0); kinds.Controls.Add(skKinds[i], i, 0); }
         var fw = new Panel { Dock = DockStyle.Top, Height = S(48), BackColor = CPanel, Padding = new Padding(S(10), S(10), S(10), S(6)) };
         skFilter = new TextBox { Dock = DockStyle.Fill, BackColor = CField, ForeColor = CFg, BorderStyle = BorderStyle.FixedSingle, Font = new Font("맑은 고딕", 10.5f) };
         skFilter.HandleCreated += delegate { SendMessage(skFilter.Handle, 0x1501, (IntPtr)1, Lang.T("검색 (이름 / 기체)", "Search (name / vehicle)")); };
-        skFilter.TextChanged += delegate { FillSkinList(null); };
+        skFilter.TextChanged += delegate { if (!fillingSkins) FillSkinList(null); };
         fw.Controls.Add(skFilter);
         var add = AddRow(Lang.T("+   스킨 추가", "+   Add skin"), delegate (Control c) { ShowAddMenu(c, AddSkinZip, AddSkinFolder); });
-        left.Controls.Add(skList); left.Controls.Add(fw); left.Controls.Add(LineH(DockStyle.Bottom)); left.Controls.Add(add);
+        left.Controls.Add(skTree); left.Controls.Add(kinds); left.Controls.Add(fw); left.Controls.Add(LineH(DockStyle.Bottom)); left.Controls.Add(add);
 
-        var t = DetailTable(4);
+        var t = skTable = DetailTable(5);
         t.RowStyles.Add(new RowStyle(SizeType.AutoSize)); t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        t.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        t.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); t.RowStyles.Add(new RowStyle(SizeType.Absolute, S(92))); t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         skHead = new Header(sc) { Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top, Margin = new Padding(0) };
         skInfo = new Label { AutoSize = true, ForeColor = CSub, Margin = new Padding(0, S(6), 0, S(14)) };
-        var drop = new Panel { Dock = DockStyle.Fill, BackColor = CField, Margin = new Padding(0), Cursor = Cursors.Hand };
+        var drop = skDrop = new Panel { Dock = DockStyle.Fill, BackColor = CField, Margin = new Padding(0, S(10), 0, 0), Cursor = Cursors.Hand }; skList.Margin = new Padding(0);
         drop.Paint += delegate (object s, PaintEventArgs e)
         {
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
-            var r = new Rectangle(S(10), S(10), drop.Width - S(21), drop.Height - S(21));
+            bool small = drop.Height < S(180); int gap = small ? S(4) : S(10);   // 스킨이 있으면 목록 아래 작은 칸
+            var r = new Rectangle(gap, gap, drop.Width - gap * 2 - 1, drop.Height - gap * 2 - 1);
             using (var pn = new Pen(COff, Math.Max(1f, S(2) * 0.8f)) { DashStyle = DashStyle.Dash }) using (var p = Gfx.Round(r, S(10))) g.DrawPath(pn, p);
             int ch = drop.Height / 2;
+            if (small)
+            {
+                using (var f = new Font("맑은 고딕", 10.5f, FontStyle.Bold)) TextRenderer.DrawText(g, Lang.T("스킨 zip 파일을 여기나 목록에 끌어다 놓으세요", "Drop skin zip files here or on the list"), f, new Rectangle(0, ch - S(25), drop.Width, S(26)), CFg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                TextRenderer.DrawText(g, Lang.T("기체별 폴더로 나눠 넣습니다. 누르면 파일을 고를 수 있습니다.", "Skins are sorted into one folder per vehicle. Click to choose files."), smallFont, new Rectangle(S(8), ch + S(1), drop.Width - S(16), S(22)), CSub, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                return;
+            }
             using (var f = Gfx.IconFont(26f)) TextRenderer.DrawText(g, "\uE896", f, new Rectangle(0, ch - S(70), drop.Width, S(50)), CAccentText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             using (var f = new Font("맑은 고딕", 12f, FontStyle.Bold)) TextRenderer.DrawText(g, Lang.T("스킨 zip 파일을 여기에 끌어다 놓으세요", "Drop skin zip files here"), f, new Rectangle(0, ch - S(14), drop.Width, S(30)), CFg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             TextRenderer.DrawText(g, Lang.T("기체별 폴더(예: F-15EX_이름, F-15IA_이름)로 나눠 UserSkins 에 넣습니다.\n여러 개를 한 번에 놓아도 되고, 누르면 파일을 고를 수 있습니다.", "Skins are sorted into one folder per vehicle (e.g. F-15EX_Name) in UserSkins.\nYou can drop several at once, or click to choose files."), smallFont,
@@ -2284,14 +2567,14 @@ partial class MainForm : Form
         };
         drop.Resize += delegate { drop.Invalidate(); };
         drop.Click += delegate { Safe(AddSkinZip); };
-        HookDrop(drop); HookDrop(skList); HookDrop(page); HookDrop(t);
+        HookDrop(drop); HookDrop(skList); HookDrop(skTree); HookDrop(page); HookDrop(t);
         var btns = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0, S(14), 0, 0) };
         skOpenBtn = Btn(Lang.T("폴더 열기", "Open folder"), OpenSkinFolder, S(110));
         skRenBtn = Btn(Lang.T("이름 바꾸기", "Rename"), RenameSkin, S(120));
         skDelBtn = Btn(Lang.T("삭제 (휴지통)", "Delete (Recycle Bin)"), RemoveSkin, S(130));
         btns.Controls.Add(skOpenBtn); btns.Controls.Add(skRenBtn); btns.Controls.Add(skDelBtn);
-        t.Controls.Add(skHead, 0, 0); t.Controls.Add(skInfo, 0, 1); t.Controls.Add(drop, 0, 2); t.Controls.Add(btns, 0, 3);
-        t.Resize += delegate { skInfo.MaximumSize = new Size(Math.Max(S(200), t.ClientSize.Width - S(52)), 0); };
+        t.Controls.Add(skHead, 0, 0); t.Controls.Add(skInfo, 0, 1); t.Controls.Add(skList, 0, 2); t.Controls.Add(drop, 0, 3); t.Controls.Add(btns, 0, 4); PaintSkinKind();
+        t.Resize += delegate { skInfo.MaximumSize = new Size(Math.Max(S(200), t.ClientSize.Width - S(52)), 0); if (t.RowStyles[3].SizeType == SizeType.Absolute) t.RowStyles[3].Height = DropH; skDrop.Visible = t.RowStyles[3].SizeType == SizeType.Percent || DropH > 0; };
 
         page.Controls.Add(t); page.Controls.Add(LineV(DockStyle.Left)); page.Controls.Add(left);
         return page;
@@ -2305,10 +2588,12 @@ partial class MainForm : Form
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
         using (var bg = new SolidBrush(sel ? CSel : CPanel)) g.FillRectangle(bg, e.Bounds);
         if (sel) using (var b = new SolidBrush(CAccent)) g.FillRectangle(b, e.Bounds.X, e.Bounds.Y + S(8), S(3), e.Bounds.Height - S(16));
-        int tx = e.Bounds.X + S(16), right = e.Bounds.Right - S(10);
-        if (s.Fams.Count > 0)
+        int tx = e.Bounds.X + S(16), right = e.Bounds.Right - S(40);
+        TextRenderer.DrawText(g, "✕", smallFont, new Rectangle(e.Bounds.Right - S(38), e.Bounds.Y, S(30), e.Bounds.Height), CMuted, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+        var fams = SkinFams(s);
+        if (fams.Count > 0)
         {
-            string pill = s.Fams[0] + (s.Fams.Count > 1 ? " +" + (s.Fams.Count - 1) : "");
+            string pill = fams[0] + (fams.Count > 1 ? " +" + (fams.Count - 1) : "");
             right -= Gfx.Pill(g, pill, smallFont, CPillOff, CSub, right, e.Bounds.Y + e.Bounds.Height / 2, sc, true) + S(8);
         }
         TextRenderer.DrawText(g, s.Name, skList.Font, new Rectangle(tx, e.Bounds.Y, Math.Max(10, right - tx), e.Bounds.Height), CFg,
@@ -2318,31 +2603,88 @@ partial class MainForm : Form
     void RefreshSkins(string selectDir)
     {
         skAll = SkinCore.Load(UserSkinsDir);
-        FillSkinList(selectDir);
+        FillSkinList(selectDir); SyncInstalled();
     }
 
+    int DropH { get { return skTable.ClientSize.Height < S(560) ? 0 : S(92); } }   // 창이 작으면 목록에 자리를 준다 (목록에 놓아도 된다)
+    // 아는 기체만 (고른 나라의 기체를 앞에)
+    List<string> SkinFams(SkinEntry s) { return s.Tags.Where(t => t.Kind != 0).OrderBy(t => skNation != null && t.Nation == skNation && (skFam == null || t.Fam == skFam) ? 0 : 1).Select(t => t.Fam).Distinct().ToList(); }
+    static bool InCat(SkinEntry s, int kind, string nation, string fam) { return s.Tags.Any(t => (kind == 0 || t.Kind == kind) && (nation == null || t.Nation == nation) && (fam == null || t.Fam == fam)); }
+    static string SkinKey(string s) { return s.ToLowerInvariant().Replace("-", "").Replace("_", "").Replace(" ", ""); }
+    bool SkinMatch(SkinEntry s, string q) { return q == "" || SkinKey(s.Name + " " + string.Join(" ", s.Fams) + " " + string.Join(" ", s.Units) + " " + string.Join(" ", s.Tags.Select(t => t.Fam))).Contains(q); }
+
+    void PaintSkinKind() { for (int i = 0; i < 3; i++) { skKinds[i].ForeColor = i == skKind ? CAccentText : CSub; skKinds[i].BackColor = i == skKind ? CNavSel : CBg; } }
+    void SetSkinKind(int k) { skKind = k; skNation = skFam = null; FillSkinList(null); if (skTree.Items.Count > 0) skTree.TopIndex = 0; }
+    void PickSkinCat(object o)
+    {
+        var k = o as KindRow; var f = o as FamRow; if (k == null && f == null) return;
+        skNation = k != null ? k.Nation : f.Nation; skFam = f != null ? f.Fam : null;
+        FillSkinList(null);
+    }
+
+    // 왼쪽 분류와 오른쪽 목록을 다시 채운다. selectDir = 고를 스킨 (지금 분류나 검색에 안 보이면 전체로 돌아가서 보여 준다)
     void FillSkinList(string selectDir)
     {
-        var keep = selectDir ?? (skList.SelectedItem is SkinEntry ? ((SkinEntry)skList.SelectedItem).Dir : null);
-        string q = skFilter.Text.Trim().ToLowerInvariant().Replace("-", "").Replace("_", "");
-        skList.BeginUpdate(); skList.Items.Clear();
-        int sel = -1;
-        foreach (var s in skAll)
+        fillingSkins = true;
+        try
         {
-            if (q != "")
+            var keep = selectDir ?? (skList.SelectedItem is SkinEntry ? ((SkinEntry)skList.SelectedItem).Dir : null);
+            string q = SkinKey(skFilter.Text.Trim());
+            var want = selectDir == null ? null : skAll.FirstOrDefault(s => string.Equals(s.Dir, selectDir, StringComparison.OrdinalIgnoreCase));
+            if (want != null && !SkinMatch(want, q)) { skFilter.Text = ""; q = ""; }
+            if (want != null && !InCat(want, skKind, skNation, skFam)) { skKind = 0; skNation = skFam = null; }
+            var show = skAll.Where(s => SkinMatch(s, q) && InCat(s, skKind, null, null)).ToList();
+            if (skFam != null && !show.Any(s => InCat(s, skKind, skNation, skFam))) skFam = null;
+            if (skNation != null && !show.Any(s => InCat(s, skKind, skNation, null))) skNation = null;
+
+            int top = skTree.TopIndex; object pick = null; skCount.Clear(); PaintSkinKind();
+            skTree.BeginUpdate(); skTree.Items.Clear();
+            var all = new KindRow { Kind = skKind }; skTree.Items.Add(all); skCount[all] = show.Count; pick = all;
+            foreach (var n in AlertCore.NationOrder)
             {
-                string hay = (s.Name + " " + string.Join(" ", s.Fams) + " " + string.Join(" ", s.Units)).ToLowerInvariant().Replace("-", "").Replace("_", "");
-                if (!hay.Contains(q)) continue;
+                int c = show.Count(s => InCat(s, skKind, n, null)); if (c == 0) continue;
+                var row = new KindRow { Kind = skKind, Nation = n }; skTree.Items.Add(row); skCount[row] = c; if (n == skNation && skFam == null) pick = row;
+                foreach (var g in show.SelectMany(s => s.Tags).Where(t => t.Nation == n && (skKind == 0 || t.Kind == skKind)).GroupBy(t => t.Fam).OrderBy(g => g.Min(t => t.Kind == 0 ? 3 : t.Kind)).ThenBy(g => g.Key, StringComparer.CurrentCultureIgnoreCase))
+                {
+                    var fr = new FamRow { Nation = n, Fam = g.Key }; skTree.Items.Add(fr); skCount[fr] = show.Count(s => InCat(s, skKind, n, g.Key)); if (n == skNation && g.Key == skFam) pick = fr;
+                }
             }
-            skList.Items.Add(s);
-            if (keep != null && string.Equals(s.Dir, keep, StringComparison.OrdinalIgnoreCase)) sel = skList.Items.Count - 1;
+            skTree.EndUpdate(); skTree.SelectedItem = pick;
+            if (top > 0) skTree.TopIndex = Math.Min(top, skTree.Items.Count - 1);
+
+            int ltop = skList.TopIndex, sel = -1;
+            skList.BeginUpdate(); skList.Items.Clear();
+            foreach (var s in show)
+            {
+                if (!InCat(s, skKind, skNation, skFam)) continue;
+                skList.Items.Add(s);
+                if (keep != null && string.Equals(s.Dir, keep, StringComparison.OrdinalIgnoreCase)) sel = skList.Items.Count - 1;
+            }
+            skList.EndUpdate();
+            if (skList.Items.Count > 0) skList.SelectedIndex = sel >= 0 ? sel : 0;
+            if (sel >= 0) skList.TopIndex = Math.Max(0, sel - 3);
+            // 스킨이 하나도 없으면 끌어다 놓는 칸을 크게
+            bool none = skAll.Count == 0; skList.Visible = !none;
+            skTable.RowStyles[2] = none ? new RowStyle(SizeType.Absolute, 0) : new RowStyle(SizeType.Percent, 100);
+            skTable.RowStyles[3] = none ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, DropH);
+            skDrop.Visible = none || DropH > 0; skDrop.Invalidate();
         }
-        skList.EndUpdate();
-        if (skList.Items.Count > 0) skList.SelectedIndex = sel >= 0 ? sel : 0;
-        if (sel >= 0) skList.TopIndex = Math.Max(0, sel - 3);
+        finally { fillingSkins = false; }
         ShowSkin();
     }
 
+    void DrawSkinCat(object sender, DrawItemEventArgs e)
+    {
+        if (e.Index < 0) return;
+        var o = skTree.Items[e.Index]; bool head = o is KindRow, sel = (e.State & DrawItemState.Selected) != 0;
+        var g = e.Graphics; var b = e.Bounds; int n; skCount.TryGetValue(o, out n);
+        using (var bg = new SolidBrush(sel ? CNavSel : head ? CBg : CPanel)) g.FillRectangle(bg, b);
+        if (sel) using (var br = new SolidBrush(CAccent)) g.FillRectangle(br, b.X, b.Y, S(3), b.Height);
+        var vc = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
+        TextRenderer.DrawText(g, n.ToString(), smallFont, new Rectangle(b.Right - S(56), b.Y, S(42), b.Height), CSub, vc | TextFormatFlags.Right);
+        int tx = b.X + (head ? S(14) : S(24));
+        TextRenderer.DrawText(g, o.ToString(), skTree.Font, new Rectangle(tx, b.Y, Math.Max(10, b.Right - S(56) - tx), b.Height), sel || head ? CAccentText : CFg, vc | TextFormatFlags.Left);
+    }
     void ShowSkin()
     {
         var s = skList.SelectedItem as SkinEntry;
@@ -2354,12 +2696,128 @@ partial class MainForm : Form
             skInfo.Text = Lang.T("게임 스킨 폴더: ", "Game skin folder: ") + UserSkinsDir;
             return;
         }
-        skHead.Set(s.Name, s.Fams.Count > 0 ? string.Join(", ", s.Fams) : Lang.T("기체 모름", "Unknown vehicle"), s.Fams.Count > 0 ? CNavSel : Color.FromArgb(70, 50, 20), s.Fams.Count > 0 ? CAccentText : CWarn);
+        var fams = SkinFams(s); skHead.Set(s.Name, fams.Count > 0 ? string.Join(", ", fams) : Lang.T("기체 모름", "Unknown vehicle"), fams.Count > 0 ? CNavSel : Color.FromArgb(70, 50, 20), fams.Count > 0 ? CAccentText : CWarn);
         int n = 0; long size = 0;
         try { foreach (var f in Directory.GetFiles(s.Dir, "*", System.IO.SearchOption.AllDirectories)) { n++; size += new FileInfo(f).Length; } } catch { }
         skInfo.Text = Lang.T("기체 파일  ", "Vehicle files  ") + (s.Units.Count > 0 ? string.Join(", ", s.Units.Select(u => u + ".blk")) : Lang.T("없음 (텍스처 이름이 맞는 모든 기체에 쓰일 수 있음)", "None (may apply to any vehicle with matching texture names)")) +
             Lang.T("\n파일 ", "\nFiles: ") + n + Lang.T("개 · ", "  ·  ") + (size / 1048576.0).ToString("0.0") + " MB" +
             Lang.T("\n게임 도색 화면 '사용자 도색' 목록에 이 이름으로 나옵니다.", "\nIt appears under this name in the game's list of user skins.");
+    }
+
+    // 점검용: 스킨 화면 분류, 검색, 삭제 (가짜 게임 폴더에서만 쓴다)
+    readonly StringBuilder tl = new StringBuilder(); int bad;
+    void Ck(string n, bool ok) { if (!ok) bad++; tl.AppendLine((ok ? "맞음 " : "틀림 ") + n); }
+    void Snap(string p) { Application.DoEvents(); using (var b = new Bitmap(Width, Height)) { DrawToBitmap(b, new Rectangle(0, 0, Width, Height)); b.Save(p); } }
+    List<SkinEntry> L { get { return skList.Items.Cast<SkinEntry>().ToList(); } }
+    object Row(string nat, string fam) { return skTree.Items.Cast<object>().FirstOrDefault(o => fam == null ? o is KindRow && ((KindRow)o).Nation == nat : o is FamRow && ((FamRow)o).Nation == nat && ((FamRow)o).Fam == fam); }
+    public string TestSkins(string png)
+    {
+        if (!File.Exists(Path.Combine(gameDir, "skin-view-test.ok"))) return "가짜 폴더가 아님";
+        ShowPage(3); Application.DoEvents(); int all = skAll.Count;
+        Ck("처음 전체 " + L.Count + "/" + all, L.Count == all && all > 100); Snap(png + "_all.png");
+        foreach (var o in skTree.Items) tl.AppendLine((o is KindRow ? "" : "    ") + o + " " + skCount[o]);
+        for (int k = 0; k < 3; k++)
+        {
+            skKinds[k].PerformClick(); int rows = 0, wrong = 0;
+            foreach (var key in skTree.Items.Cast<object>().Select(o => o is KindRow ? new[] { ((KindRow)o).Nation, null } : new[] { ((FamRow)o).Nation, ((FamRow)o).Fam }).ToList())
+            { rows++; var o = Row(key[0], key[1]); if (o == null) { wrong++; continue; } int n = skCount[o]; skTree.SelectedItem = o; if (L.Count != n || n == 0 || skFam != key[1] || skNation != key[0]) wrong++; if (!L.All(s => InCat(s, k, key[0], key[1]))) wrong++; }
+            Ck("단추 " + k + " 줄 " + rows + " 모두 수와 목록 일치", wrong == 0 && rows > 1);
+        }
+        skKinds[1].PerformClick(); int air = L.Count; skKinds[2].PerformClick(); int gnd = L.Count; Snap(png + "_ground.png"); skKinds[0].PerformClick();
+        Ck("공중 " + air + " + 지상 " + gnd + " + 모름 " + skAll.Count(s => s.Tags.All(t => t.Kind == 0)) + " = " + all, air + gnd + skAll.Count(s => s.Tags.All(t => t.Kind == 0)) == all);
+        skTree.SelectedItem = Row("중국", "Su-30MKK"); Ck("중국 Su-30MKK " + L.Count, L.Count > 2 && L.Count == skAll.Count(s => s.Units.Contains("su_30mkk")) && L.All(s => s.Units.Contains("su_30mkk"))); Snap(png + "_mkk.png");
+        skTree.SelectedItem = Row("소련", "Su-30SM2"); Ck("blk 없는 스킨도 분류", L.Any(s => s.Name.Contains("ENDMINISTRATOR")));
+        // 검색
+        skFilter.Text = "hitman"; Ck("검색 hitman -> 전체에서 " + L.Count, skNation == null && L.Count == skAll.Count(s => s.Name.ToLower().Contains("hitman")) && L.Count > 3); Snap(png + "_search.png");
+        skFilter.Text = "zzzz"; Ck("없는 검색", L.Count == 0 && !skDelBtn.Enabled); skFilter.Text = ""; Ck("검색 지움", L.Count == all);
+        // 넣은 뒤 보여 주기: 다른 분류 + 검색 중
+        skTree.SelectedItem = Row("미국", "F-15EX"); skFilter.Text = "f15ex"; var j = skAll.First(s => s.Name == "J-16_Buddha"); RefreshSkins(j.Dir);
+        Ck("넣은 스킨 바로 보임", ((SkinEntry)skList.SelectedItem).Name == "J-16_Buddha" && skFilter.Text == "" && skNation == null);
+        skTree.SelectedItem = Row("중국", "J-16"); RefreshSkins(j.Dir); Ck("같은 분류면 분류 유지", skFam == "J-16" && ((SkinEntry)skList.SelectedItem).Name == "J-16_Buddha");
+        // 삭제
+        string asked = null; AskDelete = (f, m) => { asked = m; return false; };
+        skTree.SelectedItem = Row("미국", "F-14B"); int n0 = L.Count; var z = L.First(s => s.Name.StartsWith("ZZ")); skList.SelectedItem = z;
+        RemoveSkin(); Ck("아니요 -> 그대로", asked.Contains("ZZ") && Directory.Exists(z.Dir) && L.Count == n0);
+        asked = null; int idx = 0; skList.SelectedIndex = 1; bool hit = skList.Intercept(idx, skList.ClientSize.Width - 10); Application.DoEvents(); Ck("✕ 는 그 줄을 묻는다", hit && asked != null && asked.Contains(L[0].Name) && Directory.Exists(L[0].Dir));
+        Ck("이름을 누르면 안 묻는다", !skList.Intercept(0, 50));
+        AskDelete = (f, m) => true; z = L.First(s => s.Name.StartsWith("ZZ")); int zi = L.IndexOf(z); skList.SelectedItem = z; string prev = L[zi > 0 && zi + 1 >= L.Count ? zi - 1 : zi + 1].Name;
+        var ke = new KeyEventArgs(Keys.Delete); typeof(Control).GetMethod("OnKeyDown", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(skList, new object[] { ke });
+        Ck("Delete 키 -> 지움, 분류 유지, 옆 스킨 고름", !Directory.Exists(z.Dir) && L.Count == n0 - 1 && skFam == "F-14B" && ((SkinEntry)skList.SelectedItem).Name == prev && skAll.Count == all - 1);
+        // 빈 폴더
+        // 안 맞는 기체 안내 (새 스킨 알림에서 받은 것처럼)
+        long testId = 100; string body = "replace_tex{}"; bool front = true; FrontForm = () => front ? this : null; var bl0 = Directory.GetDirectories(UserSkinsDir).Length;
+        Func<string, string, string, string> put = (want, name, blks) =>
+        {
+            string d = Path.Combine(root, "dl_" + name), z1 = Path.Combine(d, name + ".zip"), inn = Path.Combine(root, "in_" + name, name); Directory.CreateDirectory(d); Directory.CreateDirectory(inn);
+            foreach (var b in blks.Split(',')) if (b != "") File.WriteAllText(Path.Combine(inn, b + ".blk"), body); File.WriteAllText(Path.Combine(inn, "x_c.dds"), "x");
+            ZipFile.CreateFromDirectory(Path.GetDirectoryName(inn), z1);
+            var p = new SkinPost { Id = ++testId, Title = name, FileName = name + ".zip", FileLink = "https://live.warthunder.com/dl/x/", Units = { "mig_29k_india", "su_35s" } };
+            string log = ""; Ask = (f, m, b, i, df) => { log += "[" + b + " " + i + " " + df + "] " + m + "\n~~~\n"; return df == MessageBoxDefaultButton.Button1 ? DialogResult.OK : DialogResult.Cancel; };
+            ready.Add(new KeyValuePair<SkinPost, string>(p, z1)); string v0 = viewUnit; viewUnit = want; p.Want = want; ready.RemoveAt(ready.Count - 1); Downloaded(p, z1, null); viewUnit = v0;
+            tl.AppendLine("  <" + name + "> 넣음=" + p.Installed + "\r\n" + log); return (p.Installed ? "in " : "no ") + log;
+        };
+        string g1 = put("mig_29k_india", "T1kr", "mig_29kr_9_41r"); Ck("다른 기체: 알리고 기본은 취소", g1.StartsWith("no [OKCancel Warning Button2] ⚠") && g1.Contains("MiG-29KR") && wantUnits == null && ready.Count == 0);
+        Ck("맞는 기체: 안 묻고 넣음 · " + doneText, put("mig_29k_india", "T2ok", "mig_29k_india,mig_29kr_9_41r") == "in " && Directory.Exists(Path.Combine(UserSkinsDir, "MiG-29_T2ok")) && doneText.Contains("MiG-29_T2ok") && aInfo.Text == doneText);
+        Ck("전체에서 받음 + 하나라도 맞음", put(null, "T3all", "su_35s") == "in ");
+        Ck("전체에서 받음 + 다 안 맞음", put(null, "T4all", "f_15ex").StartsWith("no [OKCancel Warning Button2] ⚠"));
+        Ck("기체 파일 없음: 그냥 넣음", put("mig_29k_india", "T5none", "") == "in ");
+        g1 = put("mig_29k_india", "T6many", "mig_29_9_12,mig_29_9_13,mig_29smt_9_19,mig_29n,mig_29m_9_15,mig_29_9_12g,mig_29kr_9_41r,mig_29_9_12_germany"); Ck("많으면 줄임", g1.Contains(Lang.T("외 2개", "and 2 more")));
+        // 닮은 기체용이면 내 기체용 파일을 만들어 넣는다
+        Func<string, string, string> rd = (d, u) => { string f = Path.Combine(UserSkinsDir, d, u + ".blk"); return File.Exists(f) ? File.ReadAllText(f) : ""; };
+        body = "name:t=\"user\"\r\nreplace_tex{\r\n  from:t=\"mig_29kr_9_41r_c*\"\r\n  to:t=\"x_c.dds\"\r\n}\r\n";
+        g1 = put("mig_29k_india", "T7fit", "mig_29kr_9_41r"); string f7 = rd("MiG-29_T7fit", "mig_29k_india"); Ck("닮은 기체: 맞춰서 넣음", g1 == "in " && doneText.Contains(Lang.T("맞춤", "adapted")) && f7.Contains("x_c.dds") && f7.Contains("mig_29k") && rd("MiG-29_T7fit", "mig_29kr_9_41r") != "");
+        body = body.Replace("mig_29kr_9_41r_c", "f_15e_c"); g1 = put("f_15ia", "T8fam", "f_15e"); string f8 = rd("F-15IA_T8fam", "f_15ia"); Ck("이름이 다른 닮은 기체: 내 기체 폴더가 따로", !AlertCore.TwinsOf("f_15ia").Contains("f_15e") || g1 == "in " && f8.Contains("f_15ia_c*") && File.Exists(Path.Combine(UserSkinsDir, "F-15IA_T8fam", "x_c.dds")) && !File.Exists(Path.Combine(UserSkinsDir, "F-15IA_T8fam", "f_15e.blk")) && rd("F-15E_T8fam", "f_15e") != "");
+        Ck("닮지 않은 기체는 그대로 알림", put("su_35s", "T9far", "f_15e").StartsWith("no [OKCancel Warning Button2] ⚠"));
+        body = body.Replace("f_15e_c", "mig_29kr_9_41r_c"); g1 = put("mig_29k_india", "T7fit", "mig_29kr_9_41r"); Ck("똑같은 것을 한 번 더: 묻지 않고 하나만", g1 == "in " && !Directory.Exists(Path.Combine(UserSkinsDir, "MiG-29_T7fit_2")));
+        Func<string, string> again = nm => { Directory.Delete(Path.Combine(root, "in_" + nm), true); return put("mig_29k_india", nm, "mig_29k_india"); };
+        body += "\r\n// 다른 것"; string was = rd("MiG-29_T2ok", "mig_29k_india"); g1 = again("T2ok"); Ck("이름만 같고 내용이 다름: 번호를 붙여 따로, 예전 것 그대로", g1 == "in " && rd("MiG-29_T2ok", "mig_29k_india") == was && rd("MiG-29_T2ok_2", "mig_29k_india") == body);
+        g1 = again("T2ok"); Ck("그것을 또 받으면 _3 은 안 생김", g1 == "in " && !Directory.Exists(Path.Combine(UserSkinsDir, "MiG-29_T2ok_3")) && doneText.Contains("MiG-29_T2ok_2"));
+        // 등록해 둔 닮은 기체에서도 같이 나오게
+        string keepBody = body; Func<string, string> bodyOf = x => "replace_tex{\r\n  from:t=\"" + x + "_c*\"\r\n  to:t=\"x_c.dds\"\r\n}\r\n";
+        body = bodyOf("fa_18c_early"); g1 = put("fa_18c_early", "T15also", "fa_18c_early"); string f15 = Path.Combine(UserSkinsDir, "FA-18C_T15also"); Ck("미국 것을 받으면 독일에서도 · " + doneText, g1 == "in " && rd("FA-18C_T15also", "fa_18c_switzerland").Contains("fa_18c_switzerland_c*") && !File.Exists(Path.Combine(f15, "fa_18c_late.blk")) && doneText.Contains(Lang.T("같이 나오는", "also on")));
+        File.Delete(Path.Combine(f15, "fa_18c_switzerland.blk")); g1 = put("fa_18c_early", "T15also", "fa_18c_early"); Ck("전에 넣은 것을 다시 받으면 기체 파일만 보탬", g1 == "in " && File.Exists(Path.Combine(f15, "fa_18c_switzerland.blk")) && !Directory.Exists(f15 + "_2"));
+        File.WriteAllText(Path.Combine(f15, "fa_18c_switzerland.blk"), "내가 고침"); put("fa_18c_early", "T15also", "fa_18c_early"); Ck("이미 있는 기체 파일은 안 건드림", rd("FA-18C_T15also", "fa_18c_switzerland") == "내가 고침" && !Directory.Exists(f15 + "_2"));
+        put("fa_18c_early", "T16both", "fa_18c_early,fa_18c_switzerland"); Ck("원래 양쪽용이면 그대로", rd("FA-18C_T16both", "fa_18c_switzerland") == body && !doneText.Contains(Lang.T("같이 나오는", "also on")));
+        body = bodyOf("f_15ex"); put("f_15ex", "T17ex", "f_15ex"); Ck("이름이 다른 기체는 폴더를 따로 · " + doneText, File.Exists(Path.Combine(UserSkinsDir, "F-15IA_T17ex", "f_15ia.blk")) && File.Exists(Path.Combine(UserSkinsDir, "F-15IA_T17ex", "x_c.dds")) && File.Exists(Path.Combine(UserSkinsDir, "F-15EX_T17ex", "f_15ex.blk")) && doneText.Contains(": F-15EX_T17ex,"));
+        body = bodyOf("rafale_c_f3"); put("rafale_c_f3", "T17ex", "rafale_c_f3"); Ck("라팔 M 폴더 이름 · " + doneText, File.Exists(Path.Combine(UserSkinsDir, "Rafale-M_T17ex", "rafale_m_f3r.blk")) && File.Exists(Path.Combine(UserSkinsDir, "Rafale-EG_T17ex", "rafale_eg_greece.blk")) && !Directory.GetDirectories(UserSkinsDir, "rafale_m_*").Any()); Ck("라팔 M 분류", Row("프랑스", "Rafale-M") != null);
+        body = bodyOf("fa_18c_early"); put("fa_18c_early", "T18off", "fa_18c_late"); Ck("맞춘 기체와 다른 등록 기체 둘 다", rd("FA-18C_T18off", "fa_18c_early") != "" || rd("FA-18C_T18off", "fa_18c_switzerland") == ""); body = keepBody;
+        foreach (var x in Directory.GetDirectories(UserSkinsDir).Where(y => Regex.IsMatch(y, "_T1[5678](also|both|ex|off)$"))) Directory.Delete(x, true);
+        // 게임을 하는 동안 (창을 안 보고 있음)
+        front = false; string bt = null, bs = null; TestBalloon = (x, y) => { bt = x; bs = y; }; AlertCore.TestBattle = true; g1 = put("mig_29k_india", "T14battle", "mig_29k_india"); Ck("전투 중: 바로 넣고 풍선은 미룸", g1 == "in " && bt == null && tellDone != null); AlertCore.TestBattle = false; TellReady(); Ck("전투가 끝나면 풍선 [" + bs + "]", bs != null && bs.Contains("T14battle")); g1 = put("mig_29k_india", "T10game", "mig_29k_india"); Ck("게임 중: 바로 넣고 풍선만 [" + bt + " / " + bs + "]", g1 == "in " && Directory.Exists(Path.Combine(UserSkinsDir, "MiG-29_T10game")) && bs != null && bs.Contains("T10game")); bt = null; TellReady(); Ck("풍선은 한 번만", bt == null);
+        body = "replace_tex{}"; g1 = put("mig_29k_india", "T11far", "f_15ex"); Ck("게임 중 + 안 맞는 스킨: 창 없이 기다림 [" + bt + "]", g1 == "no " && ready.Count == 1 && bt != null && !Directory.Exists(Path.Combine(UserSkinsDir, "F-15EX_T11far"))); g1 = put("mig_29k_india", "T12ok", "mig_29k_india"); Ck("기다리는 것이 있어도 다음 것은 넣음", g1 == "in " && ready.Count == 1);
+        front = true; string w1 = ""; Ask = (f, m, b, i, df) => { w1 += m; return DialogResult.OK; }; ShowWaiting(); Ck("돌아오면 물어보고, 예 -> 넣음", w1.StartsWith("⚠") && ready.Count == 0 && Directory.Exists(Path.Combine(UserSkinsDir, "F-15EX_T11far")));
+        w1 = ""; File.WriteAllText(Path.Combine(root, "bad.zip"), "x"); Directory.CreateDirectory(Path.Combine(root, "dl_bad")); File.Move(Path.Combine(root, "bad.zip"), Path.Combine(root, "dl_bad", "bad.zip")); var pb = new SkinPost { Id = 8, Title = "bad", FileName = "bad.zip", Units = { "su_35s" } }; Downloaded(pb, Path.Combine(root, "dl_bad", "bad.zip"), null); Ck("깨진 파일: 이유를 알림", !pb.Installed && w1.Contains("bad") && failText == null); w1 = ""; Downloaded(pb, "", "인터넷"); Ck("못 받음: 이유를 알림", w1.Contains("인터넷"));
+        Ck("임시 폴더 안 남음", !Directory.GetDirectories(UserSkinsDir, "*.tmp_install").Any() && !Directory.Exists(Path.Combine(root, "dl_T12ok"))); ShowPage(AlertPage); doneText = null; put("mig_29k_india", "T13shot", "mig_29k_india"); Snap(png + "_done.png"); ShowPage(3); TestBalloon = null; AlertCore.TestBattle = null; body = "replace_tex{}";
+        string dz = Path.Combine(root, "drop.zip"); ZipFile.CreateFromDirectory(Path.Combine(root, "in_T1kr"), dz); string dl = ""; Ask = (f, m, b, i, df) => { dl += m; return DialogResult.OK; }; InstallSkins(new[] { dz }); Ck("끌어다 놓은 것은 안내 없음", dl != "" && !dl.Contains("⚠"));
+        // 압축 안의 이름이 다른 언어이거나 윈도우에서 못 쓰는 글자일 때
+        Action<string, int, string, string> zn = (what, cp, inside, want) =>
+        {
+            string d = Path.Combine(root, "dl_zn"), z1 = Path.Combine(d, "FA_18 " + what + ".zip"); Directory.CreateDirectory(d); string fo = Path.Combine(UserSkinsDir, "F-18_ZN_" + what);
+            using (var za = ZipFile.Open(z1, ZipArchiveMode.Create, Encoding.GetEncoding(cp))) foreach (var n in new[] { "ZN_" + what + "/fa_18a.blk", "ZN_" + what + "/fa_18c_early.dds", "ZN_" + what + "/" + inside }) using (var sw = new StreamWriter(za.CreateEntry(n).Open())) sw.Write(n.EndsWith(".blk") ? "replace_tex{" + (what == "ref" ? "to:t=\"" + inside + "\"" : "") + "}" : "x");
+            var p = new SkinPost { Id = ++testId, Title = what, FileName = Path.GetFileName(z1), FileLink = "https://live.warthunder.com/dl/x/", Units = { "fa_18a" } }; string log = ""; Ask = (f, m, b, i, df) => { log += m; return DialogResult.OK; };
+            Downloaded(p, z1, null); string got = p.Folders.Count == 0 ? "" : string.Join(" ; ", Directory.GetFiles(Path.Combine(UserSkinsDir, p.Folders[0])).Select(Path.GetFileName));
+            Ck("압축 안 이름 " + what + " -> " + got + " " + log, p.Installed && log == "" && got.Contains(want) && got.Split(';').Length == 3); foreach (var x in p.Folders) Directory.Delete(Path.Combine(UserSkinsDir, x), true);
+        };
+        zn("rus", 866, "fa_18c_early_n \u043A\u043E\u043F\u0438\u044F.dds", "\u043A\u043E\u043F\u0438\u044F.dds"); zn("chn", 936, "\u6D82\u88C5.dds", "\u6D82\u88C5.dds"); zn("kor", 949, "\uBDC1\uC2A4\uD0A8.dds", "\uBDC1\uC2A4\uD0A8.dds"); zn("jpn", 932, "主翼_コピー.dds", "主翼_コピー.dds"); zn("jp2", 932, "塗装.dds", "塗装.dds"); zn("ref", 949, "앞바퀴.dds", "앞바퀴.dds"); zn("utf", 65001, "\uC2A4\uD0A8 \u6D82\u88C5.dds", "\uC2A4\uD0A8 \u6D82\u88C5.dds");
+        zn("bad", 936, "a?b:c.dds", "a_b_c.dds"); zn("dup", 936, "FA_18C_early.dds", "FA_18C_early_2.dds"); Ck("폴더 밖으로 나가는 이름은 버림", Zips.SafePath("../x.dds") == "" && Zips.SafePath("a/../../x") == "" && Zips.SafePath("C:\\x/y. ") == "C_\\x\\y"); FrontForm = () => front ? this : null;
+        // 새 스킨 알림의 [삭제]
+        foreach (var x in alertState.Posts.Where(y => y.Installed)) tl.AppendLine("  예전에 넣은 글: " + x.FileName + " -> " + (x.Folders.Count == 0 ? "못 찾음" : string.Join(" ; ", x.Folders)));
+        foreach (var nm in new[] { "Arctic Ghost", "MIG29_KR+ARCTIC GHOST" }) { var gp = new SkinPost { Id = ++testId, FileName = nm + ".zip" }; var keep0 = alertState.Posts; alertState.Posts = new List<SkinPost>(); var gd = GuessFolders(gp, new List<string> { "F-35_Arctic_Ghost", "MIG29_KR_ARCTIC_GHOST", "MiG-29_Arctic_Ghosts" }); alertState.Posts = keep0; Ck("비슷한 이름을 섞지 않음 " + nm + " -> " + string.Join(";", gd), gd.SequenceEqual(new[] { nm[0] == 'A' ? "F-35_Arctic_Ghost" : "MIG29_KR_ARCTIC_GHOST" })); }
+        AskDelete = (f, s) => { asked = s; return false; }; Ask = (f, s, b, i, df) => { asked = s; return DialogResult.No; }; FrontForm = () => this;
+        body = "// 삭제 시험"; var tw = watch.First(y => y.Unit == "mig_29k_india"); string fd1 = Path.Combine(UserSkinsDir, "MiG-29_T20del");
+        Func<string, SkinPost> mk = nm => { string d = Path.Combine(root, "dl_" + nm), inn = Path.Combine(root, "in_" + nm, nm); if (Directory.Exists(Path.Combine(root, "in_" + nm))) Directory.Delete(Path.Combine(root, "in_" + nm), true); Directory.CreateDirectory(d); Directory.CreateDirectory(inn); File.WriteAllText(Path.Combine(inn, "mig_29k_india.blk"), body); File.WriteAllText(Path.Combine(inn, "x_c.dds"), nm); ZipFile.CreateFromDirectory(Path.GetDirectoryName(inn), Path.Combine(d, nm + ".zip")); var p = alertState.Posts.FirstOrDefault(y => y.Title == nm); if (p == null) { p = new SkinPost { Id = ++testId, Title = nm, Author = "zz", FileName = nm + ".zip", FileLink = "https://live.warthunder.com/dl/x/", Units = { "mig_29k_india" }, Created = AlertCore.Unix(DateTime.UtcNow) }; alertState.Posts.Add(p); } p.Want = "mig_29k_india"; Downloaded(p, Path.Combine(d, nm + ".zip"), null); return p; };
+        ShowPage(AlertPage); autoOlder = false; ClickRow(tw); var pd = mk("T20del"); FillPosts(); int di = pList.Items.IndexOf(pd); int bx = pList.ClientSize.Width; Ck("넣은 폴더를 적어 둠", di >= 0 && pd.Folders.SequenceEqual(new[] { "MiG-29_T20del" }) && pd.CanDelete); pList.TopIndex = 0; Snap(png + "_del.png");
+        asked = null; pList.Intercept(di, bx - 164); Application.DoEvents(); Ck("삭제: 이름을 묻고, 아니요 -> 그대로", asked != null && asked.Contains("MiG-29_T20del") && Directory.Exists(fd1) && pd.Installed); asked = null; Ck("왼쪽은 그냥 고르기", !pList.Intercept(di, bx - 230) && asked == null);
+        var no = alertState.Posts.FirstOrDefault(y => !y.Installed && y.IsZip() && pList.Items.Contains(y)); Ck("안 넣은 글에는 삭제 없음", no != null && !no.CanDelete && !pList.Intercept(pList.Items.IndexOf(no), bx - 164)); 
+        AskDelete = (f, s) => true; pList.Intercept(di, bx - 164); Application.DoEvents(); Ck("예 -> 지움, 단추는 받아서 넣기로 · " + doneText, !Directory.Exists(fd1) && !pd.Installed && pd.Folders.Count == 0 && doneText.Contains("MiG-29_T20del") && aInfo.Text == doneText && AlertCore.LoadState(alertDir).Posts.Any(y => y.Id == pd.Id && !y.Installed)); Snap(png + "_del2.png");
+        mk("T20del"); Ck("다시 넣기", pd.Installed && Directory.Exists(fd1) && AlertCore.LoadState(alertDir).Posts.First(y => y.Id == pd.Id).Folders.Count == 1); SetBigView(true); FillPosts(); Application.DoEvents(); di = pList.Items.IndexOf(pd); grid.SetTop(0); Snap(png + "_delbig.png"); var cr = grid.RectOf(di); var dr = grid.DelOf(cr); Ck("큰 카드: 두 단추가 안 겹침", !dr.IntersectsWith(grid.ButtonOf(cr)) && cr.Contains(dr)); grid.Press(di, new Point(dr.X + 5, dr.Y + 5), cr); Application.DoEvents(); Ck("큰 카드에서도 지움", !Directory.Exists(fd1) && !pd.Installed); SetBigView(false);
+        mk("T20del"); RenameTo(skAll.First(y => y.Name == "MiG-29_T20del"), "MiG-29_T20new"); Ck("스킨 화면에서 이름을 바꿔도 따라감", pd.Installed && pd.Folders.SequenceEqual(new[] { "MiG-29_T20new" })); Directory.Delete(Path.Combine(UserSkinsDir, "MiG-29_T20new"), true); ShowPage(3); ShowPage(AlertPage); Ck("밖에서 지우면 받아서 넣기로 돌아옴", !pd.Installed);
+        var old = new SkinPost { Id = ++testId, Title = "old", FileName = "Su-30 T21 old.zip", FileLink = "https://live.warthunder.com/dl/x/", Installed = true }; alertState.Posts.Add(old); Directory.CreateDirectory(Path.Combine(UserSkinsDir, "Su-30_T21_old")); Directory.CreateDirectory(Path.Combine(UserSkinsDir, "Su-30_ZT21_old")); SyncInstalled(); Ck("예전에 넣은 것은 이름으로 찾음 " + string.Join(",", old.Folders), old.Folders.SequenceEqual(new[] { "Su-30_T21_old" })); Directory.Delete(Path.Combine(UserSkinsDir, "Su-30_T21_old")); Directory.Delete(Path.Combine(UserSkinsDir, "Su-30_ZT21_old"));
+        old.Installed = true; old.Folders.Clear(); asked = null; DeletePost(old); Ck("폴더를 못 찾으면 알려 줌", asked != null && old.Installed); alertState.Posts.Remove(old); alertState.Posts.Remove(pd); FillPosts(); body = "replace_tex{}"; AskDelete = (f, s) => true; ShowPage(3); RefreshSkins(null);
+        all = skAll.Count + 1;
+        string g0 = gameDir; gameDir = Path.Combine(root, "empty"); Directory.CreateDirectory(gameDir); RefreshSkins(null); Snap(png + "_empty.png"); Ck("스킨 0개: 큰 칸", skTree.Items.Count == 1 && !skList.Visible && skDrop.Height > 300); gameDir = g0; RefreshSkins(null); Application.DoEvents(); Ck("다시 목록", skList.Visible && skList.Height > 200 && L.Count == all - 1);
+        WindowState = FormWindowState.Normal; Size = MinimumSize; Snap(png + "_min.png"); Ck("최소 창 목록 높이 " + skList.Height, skList.Height > S(150)); Size = new Size(S(1500), S(950)); Application.DoEvents(); Ck("다시 키우면 놓는 칸", skDrop.Visible && skDrop.Height > S(60)); Ck("Su-30MK2V", Row("소련", "Su-30MK2V") != null && Row("소련", "Su-30") == null);
+        return "틀림 " + bad + "\r\n" + tl;
     }
 
     void OpenSkinFolder()
@@ -2375,11 +2833,15 @@ partial class MainForm : Form
         if (s == null) return;
         string nm = Microsoft.VisualBasic.Interaction.InputBox(Lang.T("새 이름 (게임 목록에 보이는 이름 = 폴더 이름)", "New name (the name in the game's list = the folder name)"), Lang.T("스킨 이름 바꾸기", "Rename skin"), s.Name);
         if (string.IsNullOrWhiteSpace(nm)) return;
-        nm = SkinCore.CleanName(nm.Trim());
+        RenameTo(s, SkinCore.CleanName(nm.Trim()));
+    }
+    void RenameTo(SkinEntry s, string nm)
+    {
         if (nm == s.Name) return;
         string dst = Path.Combine(UserSkinsDir, nm);
         if (Directory.Exists(dst)) { MessageBox.Show(this, "'" + nm + Lang.T("' 이름의 스킨이 이미 있습니다.", "' - a skin with this name already exists."), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
         Directory.Move(s.Dir, dst);
+        foreach (var p in alertState.Posts) { int fi = p.Folders.FindIndex(x => string.Equals(x, s.Name, StringComparison.OrdinalIgnoreCase)); if (fi >= 0) p.Folders[fi] = nm; }   // 삭제 단추가 새 이름을 찾도록
         RefreshSkins(dst);
     }
 
@@ -2387,9 +2849,10 @@ partial class MainForm : Form
     {
         var s = skList.SelectedItem as SkinEntry;
         if (s == null) return;
-        if (MessageBox.Show(this, "'" + s.Name + Lang.T("' 스킨을 지울까요?\n\n폴더가 휴지통으로 갑니다. (휴지통에서 되살릴 수 있습니다)", "' - delete this skin?\n\nIts folder goes to the Recycle Bin. (You can restore it from there.)"), Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-        FileSystem.DeleteDirectory(s.Dir, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
-        RefreshSkins(null);
+        if (!AskDelete(this, "'" + s.Name + Lang.T("' 스킨을 지울까요?\n\n폴더가 휴지통으로 갑니다. (휴지통에서 되살릴 수 있습니다)", "' - delete this skin?\n\nIts folder goes to the Recycle Bin. (You can restore it from there.)"))) return;
+        int at = skList.Items.IndexOf(s), nb = at + 1 < skList.Items.Count ? at + 1 : at - 1; string next = nb >= 0 ? ((SkinEntry)skList.Items[nb]).Dir : null;   // 지운 뒤 바로 다음 스킨을 고른다
+        try { FileSystem.DeleteDirectory(s.Dir, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin); }
+        finally { RefreshSkins(Directory.Exists(s.Dir) ? s.Dir : next); }
     }
 
     void AddSkinZip()
@@ -2410,6 +2873,27 @@ partial class MainForm : Form
         }
     }
 
+    // 확인 창 (점검 때 바꿔 끼운다)
+    public static Func<Form, string, MessageBoxButtons, MessageBoxIcon, MessageBoxDefaultButton, DialogResult> Ask = (f, s, b, i, d) => MessageBox.Show(f, s, f.Text, b, i, d);
+    string quietAlso;   // 방금 넣은 스킨이 같이 나오게 맞춘, 등록해 둔 다른 기체들 (없으면 "")
+    bool quietFit;   // 방금 넣은 것이 닮은 기체용이라 맞춰 넣은 것인지
+    List<string> wantUnits;   // 새 스킨 알림에서 받은 스킨: 넣으려던 기체 (끌어다 놓은 것은 null)
+    static string UnitLabel(string u)
+    {
+        string n, k; if (!(Lang.En ? AlertCore.EnNames : AlertCore.KoNames).TryGetValue(u, out n)) n = u;
+        if (!AlertCore.Nations.TryGetValue(u, out k)) return n;
+        return Lang.En ? n + " (" + Lang.Nation(k) + ")" : k + " " + n;
+    }
+    static string UnitLabels(List<string> us, int max = 6) { return string.Join(", ", us.Take(max).Select(UnitLabel)) + (us.Count > max ? Lang.T(" 외 ", " and ") + (us.Count - max) + Lang.T("개", " more") : ""); }
+    // 태그만 같은 다른 기체 스킨이면 알리는 글, 맞거나 알 수 없으면 null
+    static string Mismatch(List<string> want, List<SkinCore.Part> parts)
+    {
+        if (want == null || want.Count == 0 || parts.Any(x => x.Blks.Count == 0)) return null;   // 기체 파일이 없는 스킨은 알 수 없다
+        var has = parts.SelectMany(x => x.Blks).Select(b => Path.GetFileNameWithoutExtension(b).ToLowerInvariant()).Distinct().ToList();
+        if (want.Any(u => has.Contains(u.ToLowerInvariant()))) return null;
+        return Lang.T("⚠ 이 스킨은 ", "⚠ This skin is not for ") + UnitLabels(want) + Lang.T("용이 아니에요.\n넣어도 그 기체에서는 안 나옵니다.\n\n나오는 기체: ", ".\nIt will not show up on that vehicle.\n\nWorks on: ") + UnitLabels(has) + "\n\n----------\n\n";
+    }
+
     // 넣은 폴더 이름들을 돌려준다
     List<string> InstallSkins(string[] paths)
     {
@@ -2425,12 +2909,11 @@ partial class MainForm : Form
             string ext = Path.GetExtension(p).ToLowerInvariant();
             if (ext == ".rar" || ext == ".7z") { problems.Add(nm + Lang.T(" : rar/7z 는 먼저 압축을 풀고 [+ 스킨 추가 → 폴더]로 넣어 주세요", " : extract rar/7z files first, then use [+ Add skin → folder]")); continue; }
             if (ext != ".zip") { problems.Add(nm + Lang.T(" : zip 파일이 아닙니다", " : not a zip file")); continue; }
-            string tmp = Path.Combine(Path.GetTempPath(), "wtsel_skin_" + DateTime.Now.Ticks);
+            string tmp = Path.Combine(Path.GetTempPath(), "wtsel_skin_" + Process.GetCurrentProcess().Id + "_" + DateTime.Now.Ticks);
             Cursor = Cursors.WaitCursor;
             try
             {
-                try { ZipFile.ExtractToDirectory(p, tmp, Encoding.GetEncoding(936)); }   // 중국 스킨: 이름이 GBK
-                catch { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); ZipFile.ExtractToDirectory(p, tmp, Encoding.Default); }
+                Zips.Extract(p, tmp);
                 Cursor = Cursors.Default;
                 InstallOne(tmp, Path.GetFileNameWithoutExtension(p), done, problems, ref last);
             }
@@ -2438,11 +2921,12 @@ partial class MainForm : Form
             finally { Cursor = Cursors.Default; try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { } }
         }
         RefreshSkins(last);
+        if (quiet) { QuietResult(done, problems); return done; }
         if (done.Count == 0 && problems.Count == 0) return done;
         var sb = new StringBuilder();
         if (done.Count > 0) sb.Append(Lang.T("넣은 스킨 ", "Skins added: ") + done.Count + Lang.T("개:\n", "\n") + string.Join("\n", done.Select(x => "  • " + x)) + Lang.T("\n\n게임이 켜져 있으면 도색 화면에서 '사용자 도색' 옆 새로고침(↻)을 누르세요.", "\n\nIf the game is running, press refresh (↻) next to the user skins in the customization screen."));
         if (problems.Count > 0) sb.Append((sb.Length > 0 ? "\n\n" : "") + Lang.T("넣지 못한 것:\n", "Not added:\n") + string.Join("\n", problems.Select(x => "  • " + x)));
-        MessageBox.Show(this, sb.ToString(), Text, MessageBoxButtons.OK, problems.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+        Ask(this, sb.ToString(), MessageBoxButtons.OK, problems.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information, MessageBoxDefaultButton.Button1);
         return done;
     }
 
@@ -2450,21 +2934,50 @@ partial class MainForm : Form
     {
         var parts = SkinCore.Plan(src, baseName);
         if (parts.Count == 0) { problems.Add(baseName + Lang.T(" : 스킨 파일(.blk / .dds)을 찾지 못했습니다", " : no skin files (.blk / .dds) found")); return; }
-        var sb = new StringBuilder("'" + baseName + Lang.T("' 을(를) 이렇게 넣습니다:\n\n", "' will be added like this:\n\n"));
-        foreach (var x in parts) sb.Append("  • " + x.Folder + "   (" + (x.Blks.Count > 0 ? string.Join(", ", x.Blks.Select(Path.GetFileNameWithoutExtension)) : Lang.T("기체 파일 없음", "no vehicle file")) + ")\n");
+        string warn = Mismatch(wantUnits, parts), fit = null;
+        if (warn != null)   // 닮은 기체용이면 내 기체에서도 나오게 맞춘다
+        {
+            string mine = null, from = null; foreach (var u in wantUnits) { string r0 = SkinCore.Fit(parts, u, gameDir); if (r0 != null && mine == null) { mine = u; from = r0; } }
+            if (mine != null)
+            {
+                warn = null; fit = Lang.T("이 스킨은 ", "This skin is made for ") + UnitLabel(from) + Lang.T("용이에요.\n", ".\n") + UnitLabel(mine) + Lang.T("에서도 나오게 맞춰서 넣을게요.\n", " will be able to use it too: it is adapted while adding.\n")
+                    + (AlertCore.Twins[mine].Same.Contains(from) ? "" : !AlertCore.AutoTwins(mine).Contains(from) ? Lang.T("(직접 고른 기체예요. 모양이 다르면 무늬가 많이 어긋날 수 있어요)\n", "(You chose this vehicle yourself. If the shapes differ, the pattern may be far off.)\n") : Lang.T("(모양이 조금 다른 기체라 무늬가 어긋나는 곳이 있을 수 있어요)\n", "(The two are not exactly the same shape, so the pattern may be off in places.)\n")) + "\n";
+            }
+        }
+        quietAlso = "";
+        if (wantUnits != null && warn == null)   // 새 스킨 알림에 등록한 닮은 기체에서도 같이 나오게 한다
+        {
+            var also = new List<string>(); var got = parts.ToList();
+            foreach (var w in watch.Select(x => x.Unit).Distinct().ToList())
+                if (!parts.Any(x => x.Extra.ContainsKey(w) || x.Blks.Any(b => string.Equals(Path.GetFileNameWithoutExtension(b), w, StringComparison.OrdinalIgnoreCase))) && SkinCore.Fit(parts, w, gameDir) != null) also.Add(w);
+            if (also.Count > 0) { quietAlso = UnitLabels(also, 2); parts = got.Concat(parts.Except(got)).ToList(); }   // 받은 것이 앞에 오게
+        }
+        if (quiet)
+        {
+            if (warn != null && !InFront) { askLater = true; return; }   // 게임 중에는 묻는 창을 띄우지 않는다
+            if (warn == null)
+            {
+                quietFit = fit != null; Cursor = Cursors.WaitCursor;
+                try { SkinCore.Install(parts, UserSkinsDir, false, true); } finally { Cursor = Cursors.Default; }
+                foreach (var x in parts) done.Add(x.Folder); last = Path.Combine(UserSkinsDir, parts[0].Folder); return;
+            }
+        }
+        quietFit = false; var icon = warn != null ? MessageBoxIcon.Warning : MessageBoxIcon.Question;   // 안 맞으면 기본 단추는 [취소]
+        var sb = new StringBuilder(warn + fit + "'" + baseName + Lang.T("' 을(를) 이렇게 넣습니다:\n\n", "' will be added like this:\n\n"));
+        foreach (var x in parts) sb.Append("  • " + x.Folder + "   (" + (x.Blks.Count + x.Extra.Count > 0 ? string.Join(", ", x.Extra.Keys.Concat(x.Blks.Select(Path.GetFileNameWithoutExtension))) : Lang.T("기체 파일 없음", "no vehicle file")) + ")\n");
         var exist = parts.Where(x => Directory.Exists(Path.Combine(UserSkinsDir, x.Folder))).Select(x => x.Folder).ToList();
         bool replace = false;
         if (exist.Count > 0)
         {
             sb.Append(Lang.T("\n같은 이름이 이미 있습니다: ", "\nThis name already exists: ") + string.Join(", ", exist) + Lang.T("\n\n[예] 새 것으로 바꾸기 (예전 것은 휴지통)\n[아니오] 이름 뒤에 번호를 붙여 따로 넣기\n[취소] 넣지 않기", "\n\n[Yes] Replace it (the old one goes to the Recycle Bin)\n[No] Add it separately with a number after the name\n[Cancel] Don't add it"));
-            var r = MessageBox.Show(this, sb.ToString(), Text, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            var r = Ask(this, sb.ToString(), MessageBoxButtons.YesNoCancel, icon, warn != null ? MessageBoxDefaultButton.Button3 : MessageBoxDefaultButton.Button1);
             if (r == DialogResult.Cancel) return;
             replace = r == DialogResult.Yes;
         }
         else
         {
-            sb.Append(Lang.T("\n넣을까요?", "\nAdd it?"));
-            if (MessageBox.Show(this, sb.ToString(), Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            sb.Append(warn != null ? Lang.T("\n그래도 넣을까요?", "\nAdd it anyway?") : Lang.T("\n넣을까요?", "\nAdd it?"));
+            if (Ask(this, sb.ToString(), MessageBoxButtons.OKCancel, icon, warn != null ? MessageBoxDefaultButton.Button2 : MessageBoxDefaultButton.Button1) != DialogResult.OK) return;
         }
         Cursor = Cursors.WaitCursor;
         try { SkinCore.Install(parts, UserSkinsDir, replace); }
@@ -2722,12 +3235,7 @@ partial class MainForm : Form
         Cursor = Cursors.WaitCursor;
         try
         {
-            try { ZipFile.ExtractToDirectory(zip, tmp, Encoding.GetEncoding(936)); }   // 중국 모드: 이름이 GBK
-            catch
-            {
-                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
-                ZipFile.ExtractToDirectory(zip, tmp, Encoding.Default);
-            }
+            Zips.Extract(zip, tmp);
             Cursor = Cursors.Default;
             AddSoundFrom(tmp, Path.GetFileNameWithoutExtension(zip), false);
         }
@@ -3131,6 +3639,8 @@ partial class MainForm : Form
             "  • 받은 스킨 zip 파일을 스킨 화면에 끌어다 놓으면 기체별 폴더(예: F-15EX_이름)로 나눠 게임 UserSkins 에 넣습니다. 게임을 꺼 둘 필요는 없습니다.\n" +
             "  • 여러 기체용 스킨은 기체마다 폴더가 생기고, 같은 그림 파일은 한 번만 디스크를 씁니다.\n" +
             "  • 게임 도색 화면에서 '사용자 도색' 옆 새로고침(↻)을 누르면 목록에 나옵니다. 목록 이름 = 폴더 이름.\n" +
+            "  • [전체] [공중] [지상]으로 나눠 보고, 그 아래에서 나라나 기체를 누르면 그 스킨만 나옵니다. 여러 나라 기체용 스킨은 나라마다 나옵니다.\n" +
+            "  • 줄 오른쪽 ✕, Delete 키, 아래 [삭제] 단추로 지웁니다. 물어본 뒤 휴지통으로 갑니다.\n" +
             "  • rar/7z 는 먼저 압축을 풀고 [+ 스킨 추가 → 폴더]로 넣으세요.\n\n" +
             "■ 새 스킨 알림\n" +
             "  • 알림을 켜 둔 기체는 30분마다 워썬더 라이브를 확인해서, 새 스킨이 올라오면 알려 줍니다. 기체는 [+ 기체 추가]로 넣습니다.\n" +
@@ -3144,7 +3654,13 @@ partial class MainForm : Form
             "  • 창을 닫아도 작업 표시줄 오른쪽 아이콘으로 남아 계속 확인합니다. 완전히 끄려면 아이콘을 오른쪽 클릭 → 종료.\n" +
             "  • 전투 중에는 알리지 않고 모아 두었다가 끝난 뒤에 알려 줍니다.\n" +
             "  • [받아서 넣기]를 누를 때만 파일을 받고, 기체별 폴더로 나눠 넣습니다.\n" +
-            "  • 올린 사람이 기체 표시를 빠뜨린 스킨은 못 찾을 수 있습니다.\n\n" +
+            "  • 받는 동안 게임을 해도 됩니다. 다 받으면 묻지 않고 바로 넣습니다. 고른 기체에서 안 나오는 스킨일 때만, 이 창으로 돌아왔을 때 넣을지 물어봅니다.\n" +
+            "  • 넣은 스킨은 [다시 받기] 옆의 [삭제]로 지울 수 있습니다. 폴더가 휴지통으로 갑니다.\n" +
+            "  • 워썬더 라이브의 기체 필터(Country / Type / Class / Vehicle)와 같은 기준으로 찾아서, 고른 기체의 스킨만 나옵니다.\n" +
+            "  • 기체를 고르고 [닮은 기체도 보기]를 누르면 생김새가 같거나 많이 닮은 기체의 스킨도 같이 나옵니다. 받으면 내 기체에서도 나오게 맞춰서 넣습니다. 조금 다른 기체는 무늬가 어긋날 수 있습니다.\n" +
+            "  • 닮은 기체는 옆의 [고르기]에서 직접 더하거나 뺄 수 있습니다. 직접 더한 기체는 모양이 다르면 무늬가 많이 어긋날 수 있습니다.\n" +
+            "  • 받은 스킨이 고른 기체용이 아니고 맞출 수도 없으면 넣기 전에 알려 줍니다.\n" +
+            "  • 사이트가 기체를 알아보지 못한 스킨은 필터에 없어서 나오지 않을 수 있습니다.\n\n" +
             "■ 기타\n" +
             "  • 오른쪽 위 톱니바퀴를 누르면 언어(한국어/English), 게임 폴더와 격납고·사운드팩·격추음 보관 폴더를 바꿀 수 있습니다.\n" +
             "  • 게임 업데이트 뒤 설정이 되돌아가면 상태줄에 표시됩니다. [적용]을 다시 누르세요.\n" +

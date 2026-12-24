@@ -2,8 +2,10 @@
 //  스킨알림\watch.txt     알림 받을 기체 (켬 / 유닛 코드 / 이름 / 흔한 태그 / 기준 시각 / 공중·지상)
 //  스킨알림\posts.json    이미 본 글 번호 + 목록에 보일 글 (최근 한 달 + 아래로 내려서 불러온 이전 글, 4000개까지)
 //  스킨알림\기체목록.txt   [+ 기체 추가] 에 쓰는 기체 이름표 (유닛 코드 / 이름 / 흔한 태그 / 검색용 / 공중·지상 / 나라)
+//  스킨알림\닮은기체.txt [닮은 기체도 보기] 에 쓰는 표 (유닛 코드 / 그림 이름 앞부분들 / 모양이 같은 기체 / 많이 닮은 기체)
+//  스킨알림\닮은기체_내설정.txt  [고르기] 에서 사용자가 더하거나 뺀 닮은 기체 (유닛 코드 / 더한 것 / 뺀 것)
 //  스킨알림\thumbs        사진 (작게 줄인 것. 이름 끝에 b = 전체화면용 큰 것)
-// 검색은 기체 코드 태그(#f_15ex: 사이트가 zip 안의 기체로 찾아 줌)와 흔한 태그(#F15EX)를 글 번호로 합친다. 요청을 줄이려고 흔한 태그는 4번에 1번(2시간마다)만.
+// 검색은 사이트의 기체 필터(Country / Type / Class / Vehicle)와 같은 vehicle=<유닛 코드> 로 한다 (2026-12-23). 태그 검색은 다른 기체 스킨이 섞여서 쓰지 않는다. 유닛 코드가 하나라 나라·종류를 같이 보내도 결과가 같다.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -21,6 +23,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.VisualBasic.FileIO;
 
 class WatchItem
 {
@@ -34,20 +37,26 @@ class WatchItem
 class SkinPost
 {
     public long Id, Created, Size, Downloads = -1;   // Downloads: 사이트의 다운로드 횟수 (-1 = 아직 모름)
+    public bool CanDelete { get { return Installed && Progress < 0 && IsZip(); } }
     public string Title, Author, Img, FileName, FileLink;
     public List<string> Units = new List<string>(), Imgs = new List<string>();   // Imgs = 글의 사진 전부 (작은 사진 주소)
     public bool Seen;   // 크게 보기로 본 글 -> 회색
+    public List<string> Folders = new List<string>();   // 이 글로 넣은 UserSkins 폴더 이름 (삭제 단추용)
     public bool New, Installed, Dl;   // Dl = 다운로드순으로만 불러온 글 (최신순 목록에는 거기까지 내려갔을 때 나온다)
     [ScriptIgnore] public Image Thumb, Big;    // Big = 전체화면 카드용
     [ScriptIgnore] public int Progress = -1;   // 받는 중 % (-1 = 아님)
+    [ScriptIgnore] public string Want;   // 어느 기체를 보다가 받았나 (null = 전체/나라). 안 맞는 스킨이면 넣기 전에 알려 준다
     public bool IsZip() { return (FileName ?? "").EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && AlertCore.GoodHost(FileLink); }
     public override string ToString() { return Title; }
 }
 
-class AlertState { public List<long> Known = new List<long>(); public List<SkinPost> Posts = new List<SkinPost>();
-    public Dictionary<string, string> Older = new Dictionary<string, string>(); }   // 이전 글을 어디까지 불러왔나: "유닛|태그" (다운로드순은 뒤에 "|dl") -> "다음 쪽|그 쪽까지 가장 오래된 시각 (또는 가장 적은 횟수)" (쪽 -1 = 끝)
+class AlertState { public List<string> Exact;   // 기체 필터로 다시 찾은 기체. 여기 없는 기체의 글은 예전 태그 검색으로 모은 것이라 처음 한 번 새로 정리한다
+    public List<long> Known = new List<long>(); public List<SkinPost> Posts = new List<SkinPost>();
+    public Dictionary<string, string> Older = new Dictionary<string, string>(); }   // 이전 글을 어디까지 불러왔나: "유닛|@" (다운로드순은 뒤에 "|dl") -> "다음 쪽|그 쪽까지 가장 오래된 시각 (또는 가장 적은 횟수)" (쪽 -1 = 끝)
 
-class OlderResult { public List<SkinPost> Posts = new List<SkinPost>(); public Dictionary<string, string> State = new Dictionary<string, string>(); public string Error; }
+// 닮은 기체. Same = 게임이 같은 3D 모델을 쓰는 기체, Similar = 제작자들이 거의 항상 같은 스킨에 함께 넣는 기체, Bases = 게임 그림 이름 앞부분 (f_16a_block_10 -> f_16a_block_10_c*)
+class Twin { public string[] Bases, Same, Similar; public IEnumerable<string> All { get { return Same.Concat(Similar); } } }
+class OlderResult { public HashSet<string> Asked = new HashSet<string>(); public List<SkinPost> Posts = new List<SkinPost>(); public Dictionary<string, string> State = new Dictionary<string, string>(); public string Error; }
 class MoreRow { }   // 글 목록 맨 아래 줄
 
 class CheckResult
@@ -67,12 +76,35 @@ static class AlertCore
     // 나라: 기체목록.txt 의 6번째 칸. 게임 상점 순서로 보여 준다
     public static readonly string[] NationOrder = { "미국", "독일", "소련", "영국", "일본", "중국", "이탈리아", "프랑스", "스웨덴", "이스라엘", "기타" };
     public static Dictionary<string, string> Nations = new Dictionary<string, string>(), EnNames = new Dictionary<string, string>();   // 기체 코드 -> 나라 / 영어 이름 (7번째 칸)
+    public static HashSet<string> Grounds = new HashSet<string>(); public static Dictionary<string, string> KoNames = new Dictionary<string, string>();   // 스킨 화면 분류용: 지상 기체 코드, 한국어 이름
     public static void LoadNations(string dir)
     {
-        var d = new Dictionary<string, string>(); var en = new Dictionary<string, string>(); string p = Path.Combine(dir, "기체목록.txt");
-        try { if (File.Exists(p)) foreach (var l in File.ReadAllLines(p, Encoding.UTF8)) { var a = l.TrimStart((char)0xFEFF).Split('\t'); if (a.Length > 5 && NationOrder.Contains(a[5])) d[a[0]] = a[5]; if (a.Length > 6 && a[6] != "") en[a[0]] = a[6]; } } catch { }
-        Nations = d; EnNames = en;
+        var d = new Dictionary<string, string>(); var en = new Dictionary<string, string>(); var gr = new HashSet<string>(); var ko = new Dictionary<string, string>(); string p = Path.Combine(dir, "기체목록.txt");
+        try { if (File.Exists(p)) foreach (var l in File.ReadAllLines(p, Encoding.UTF8)) { var a = l.TrimStart((char)0xFEFF).Split('\t'); if (a.Length > 5 && NationOrder.Contains(a[5])) d[a[0]] = a[5]; if (a.Length > 4 && a[4] == "지상") gr.Add(a[0]); if (a.Length > 1) ko[a[0]] = a[1]; if (a.Length > 6 && a[6] != "") en[a[0]] = a[6]; } } catch { }
+        Nations = d; EnNames = en; Grounds = gr; KoNames = ko;
+        var tw = new Dictionary<string, Twin>(); p = Path.Combine(dir, "닮은기체.txt"); Func<string, string[]> cut = s => s.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+        try { if (File.Exists(p)) foreach (var l in File.ReadAllLines(p, Encoding.UTF8)) { var a = l.TrimStart((char)0xFEFF).Split('\t'); if (a.Length >= 4 && !a[0].StartsWith("#")) tw[a[0]] = new Twin { Bases = cut(a[1]), Same = cut(a[2]), Similar = cut(a[3]) }; } } catch { }
+        Twins = tw;
+        var ed = new Dictionary<string, List<string>[]>(); p = Path.Combine(dir, "닮은기체_내설정.txt");
+        try { if (File.Exists(p)) foreach (var l in File.ReadAllLines(p, Encoding.UTF8)) { var a = l.TrimStart((char)0xFEFF).Split('\t'); if (a.Length >= 3 && a[0] != "" && !a[0].StartsWith("#")) ed[a[0]] = new[] { cut(a[1]).ToList(), cut(a[2]).ToList() }; } } catch { }
+        TwinEdits = ed;
     }
+    public static Dictionary<string, List<string>[]> TwinEdits = new Dictionary<string, List<string>[]>();   // 기체 -> { 더한 것, 뺀 것 }
+    static List<string> Edited(string unit, int k) { List<string>[] e; return unit != null && TwinEdits.TryGetValue(unit, out e) ? e[k] : new List<string>(); }
+    public static string[] AutoTwins(string unit) { Twin t; return unit != null && Twins.TryGetValue(unit, out t) ? t.All.ToArray() : new string[0]; }
+    // on = 사용자가 켜 둔 기체. 처음 목록과 다른 것만 적어 둔다
+    public static void SetTwins(string dir, string unit, List<string> on)
+    {
+        var auto = AutoTwins(unit).Take(TwinMax).ToList(); var add = on.Where(u => u != unit && !auto.Contains(u)).Distinct().ToList(); var cut = auto.Where(u => !on.Contains(u)).ToList();
+        if (add.Count + cut.Count > 0) TwinEdits[unit] = new[] { add, cut }; else TwinEdits.Remove(unit);
+        SafeWrite(Path.Combine(dir, "닮은기체_내설정.txt"), "# 내가 고른 닮은 기체 (유닛 코드\t더한 기체\t뺀 기체)\r\n" + string.Concat(TwinEdits.OrderBy(k => k.Key, StringComparer.Ordinal).Select(k => k.Key + "\t" + string.Join(",", k.Value[0]) + "\t" + string.Join(",", k.Value[1]) + "\r\n")));
+    }
+    // 스킨을 맞춰 넣을 수 있는 기체들 (자동으로 찾은 것 모두 + 더한 것 - 뺀 것)
+    public static List<string> FitsOf(string unit) { var cut = Edited(unit, 1); return Edited(unit, 0).Concat(AutoTwins(unit)).Where(u => !cut.Contains(u)).Distinct().ToList(); }
+    public static bool CanFit(string from, string want) { Twin a, b; return Twins.TryGetValue(want, out b) && (b.Same.Contains(from) || b.Bases.Length > 0 && Twins.TryGetValue(from, out a) && a.Bases.Length > 0); }
+    public static Dictionary<string, Twin> Twins = new Dictionary<string, Twin>();
+    public const int TwinMax = 8, TwinCap = 12;   // 처음에 켜 두는 닮은 기체 수 (많은 F-16 은 앞에서부터) / 사용자가 골라도 이만큼까지 (사이트에 하나씩 물어보므로)
+    public static string[] TwinsOf(string unit) { var cut = Edited(unit, 1); return Edited(unit, 0).Concat(AutoTwins(unit).Take(TwinMax)).Where(u => !cut.Contains(u)).Distinct().Take(TwinCap).ToArray(); }
     public static string Count(long n) { if (Lang.En && n >= 10000) return n < 1000000 ? (n / 1000.0).ToString(n < 100000 ? "0.0" : "0", Lang.Culture) + "k" : (n / 1000000.0).ToString("0.0", Lang.Culture) + "M"; return n < 0 ? "–" : n < 10000 ? n.ToString() : (n / 10000.0).ToString(n < 100000 ? "0.0" : "0") + "만"; }
 
     static AlertCore()
@@ -128,10 +160,18 @@ static class AlertCore
         if (File.Exists(p)) try
         {
             var s = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<AlertState>(File.ReadAllText(p, Encoding.UTF8));
-            if (s != null && s.Known != null && s.Posts != null) { if (s.Older == null) s.Older = new Dictionary<string, string>(); return s; }
+            if (s != null && s.Known != null && s.Posts != null) { if (s.Older == null) s.Older = new Dictionary<string, string>(); if (s.Exact == null) s.Exact = new List<string>(); return s; }
         }
         catch { }
-        return new AlertState();
+        return new AlertState { Exact = new List<string>() };
+    }
+    // 예전 태그 검색으로 모은 글을 이 기체에서 떼어 낸다 (글은 남겨 둔다: 본 글·넣은 글 표시가 다시 붙는다)
+    static void Renew(AlertState st, string unit)
+    {
+        if (st.Exact.Contains(unit)) return;
+        foreach (var p in st.Posts) if (p.Units.Remove(unit) && p.Units.Count == 0) { p.New = false; p.Dl = true; }   // Dl: 최신순으로 다시 찾기 전에는 최신순 목록에 띄엄띄엄 나오지 않게
+        foreach (var k in st.Older.Keys.Where(k => k.StartsWith(unit + "|")).ToList()) st.Older.Remove(k);
+        st.Exact.Add(unit);
     }
     public static void SaveState(string dir, AlertState s)
     {
@@ -150,11 +190,11 @@ static class AlertCore
         r.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
         return r;
     }
-    public static List<SkinPost> Query(string tag, int page, int days, bool dl)
+    public static List<SkinPost> Query(string unit, int page, int days, bool dl)
     {
         var r = Req(ApiUrl);
         r.Method = "POST"; r.ContentType = "application/x-www-form-urlencoded"; r.Headers["X-Requested-With"] = "XMLHttpRequest";
-        var body = Encoding.ASCII.GetBytes("content=camouflage&sort=" + (dl ? "downloads" : "created") + "&user=0&page=" + page + "&period=" + days + "&subtype=all&searchString=" + Uri.EscapeDataString("#" + tag));
+        var body = Encoding.ASCII.GetBytes("content=camouflage&sort=" + (dl ? "downloads" : "created") + "&user=0&page=" + page + "&period=" + days + "&subtype=all&searchString=&vehicle=" + Uri.EscapeDataString(unit));
         r.ContentLength = body.Length;
         using (var s = r.GetRequestStream()) s.Write(body, 0, body.Length);
         using (var resp = r.GetResponse())
@@ -204,7 +244,7 @@ static class AlertCore
     }
 
     // 뒤 스레드에서 돈다. watch / known 은 복사본
-    public static CheckResult Check(List<WatchItem> watch, HashSet<long> known, bool both)
+    public static CheckResult Check(List<WatchItem> watch, HashSet<long> known)
     {
         var res = new CheckResult(); var all = new Dictionary<long, SkinPost>(); bool first = true; int no = 0;
         try
@@ -212,20 +252,19 @@ static class AlertCore
             foreach (var w in watch)
             {
                 Progress = " (" + ++no + "/" + watch.Count + ")";
-                foreach (var tag in new[] { w.Unit, both || w.Base == 0 ? w.Tag : "" }.Where(x => !string.IsNullOrEmpty(x)).Distinct(StringComparer.OrdinalIgnoreCase))
-                    for (int page = 0; page < 3; page++)
+                for (int page = 0; page < 3; page++)
+                {
+                    if (!first) Thread.Sleep(PauseMs);
+                    first = false;
+                    var l = Query(w.Unit, page, 30, false);
+                    foreach (var p in l)
                     {
-                        if (!first) Thread.Sleep(PauseMs);
-                        first = false;
-                        var l = Query(tag, page, 30, false);
-                        foreach (var p in l)
-                        {
-                            SkinPost q; if (!all.TryGetValue(p.Id, out q)) { all[p.Id] = q = p; }
-                            if (!q.Units.Contains(w.Unit)) q.Units.Add(w.Unit);
-                        }
-                        // 오래 꺼 뒀다가 켜서 한 쪽이 모두 새 글이면 다음 쪽도 본다
-                        if (l.Count < PageSize || w.Base == 0 || l.Any(p => known.Contains(p.Id) || p.Created < w.Base)) break;
+                        SkinPost q; if (!all.TryGetValue(p.Id, out q)) { all[p.Id] = q = p; }
+                        if (!q.Units.Contains(w.Unit)) q.Units.Add(w.Unit);
                     }
+                    // 오래 꺼 뒀다가 켜서 한 쪽이 모두 새 글이면 다음 쪽도 본다
+                    if (l.Count < PageSize || w.Base == 0 || l.Any(p => known.Contains(p.Id) || p.Created < w.Base)) break;
+                }
                 res.Done[w.Unit] = true;
             }
         }
@@ -235,48 +274,52 @@ static class AlertCore
     }
 
     // ---------- 이전 글 (한 달보다 오래된 것) ----------
-    static IEnumerable<string> OlderKeys(WatchItem w, bool dl) { return new[] { w.Unit, w.Tag }.Where(x => !string.IsNullOrEmpty(x)).Distinct(StringComparer.OrdinalIgnoreCase).Select(x => w.Unit + "|" + x + (dl ? "|dl" : "")); }
+    static string OlderKey(string unit, bool dl) { return unit + "|@" + (dl ? "|dl" : ""); }
     static void OlderPos(Dictionary<string, string> st, string key, out int page, out long date)
     {
         string v; page = 0; date = long.MaxValue; if (!st.TryGetValue(key, out v)) return;
         var a = v.Split('|'); int.TryParse(a[0], out page); if (a.Length > 1) long.TryParse(a[1], out date);
     }
-    public static bool OlderDone(Dictionary<string, string> st, WatchItem w, bool dl) { return OlderKeys(w, dl).All(k => { int p; long d; OlderPos(st, k, out p, out d); return p < 0; }); }
+    // units = 보고 있는 기체 하나, 또는 [닮은 기체도 보기]면 닮은 기체까지
+    public static bool OlderDone(Dictionary<string, string> st, string[] units, bool dl) { return units.All(u => { int p; long d; OlderPos(st, OlderKey(u, dl), out p, out d); return p < 0; }); }
+    public static bool NotAsked(Dictionary<string, string> st, string unit, bool dl) { int p; long d; OlderPos(st, OlderKey(unit, dl), out p, out d); return p == 0; }
     // 다운로드순으로 어디까지 빠짐없이 봤나 (이 횟수 이상은 다 있다). long.MaxValue = 아직 안 불러옴, -1 = 끝까지 봄
-    public static long DlCutoff(Dictionary<string, string> st, WatchItem w) { return OlderKeys(w, true).Max(k => { int p; long d; OlderPos(st, k, out p, out d); return p < 0 ? -1 : d; }); }
-    // 뒤 스레드에서 돈다. 두 태그 가운데 덜 내려간 쪽부터, 새로 보일 글이 15개쯤 모이거나 4번 물어볼 때까지
-    public static OlderResult LoadOlder(WatchItem w, Dictionary<string, string> state, HashSet<long> have, bool dl)
+    public static long DlCutoff(Dictionary<string, string> st, string[] units) { return Cutoff(st, units, true); }
+    public static long Cutoff(Dictionary<string, string> st, string[] units, bool dl) { return units.Max(u => { int p; long d; OlderPos(st, OlderKey(u, dl), out p, out d); return p < 0 ? -1 : d; }); }
+    // 뒤 스레드에서 돈다. 덜 내려간 기체부터, 새로 보일 글이 15개쯤 모이거나 4번 물어볼 때까지 (닮은 기체는 모두 한 번씩은)
+    public static OlderResult LoadOlder(string[] units, Dictionary<string, string> state, HashSet<long> have, bool dl)
     {
         var res = new OlderResult { State = state }; int fresh = 0;
         try
         {
-            for (int n = 0; n < 4 && (fresh < 15 || (dl && DlCutoff(state, w) == long.MaxValue)); n++)
+            for (int n = 0; n < 3 + units.Length && (fresh < 15 || (dl || units.Length > 1) && units.Any(u => NotAsked(state, u, dl))); n++)
             {
-                string best = null; int bp = 0; long bd = -1;
-                foreach (var k in OlderKeys(w, dl)) { int p; long d; OlderPos(state, k, out p, out d); if (p >= 0 && d > bd) { best = k; bp = p; bd = d; } }
+                string best = null; int page = 0; long bd = -1;
+                foreach (var u in units) { int p; long d; OlderPos(state, OlderKey(u, dl), out p, out d); if (p >= 0 && d > bd) { best = u; page = p; bd = d; } }
                 if (best == null) break;
-                if (n > 0) Thread.Sleep(PauseMs);
-                var l = Query(best.Split('|')[1], bp, 0, dl);
-                foreach (var p in l) { if (have.Add(p.Id)) fresh++; res.Posts.Add(p); }
-                state[best] = l.Count < PageSize ? "-1|0" : (bp + 1) + "|" + l.Min(p => dl ? p.Downloads : p.Created);
+                if (n > 0) Thread.Sleep(units.Length > 1 ? PauseMs / 3 : PauseMs);
+                List<SkinPost> l; try { l = Query(best, page, 0, dl); } catch { if (units.Length == 1) throw; Thread.Sleep(PauseMs); l = Query(best, page, 0, dl); }   // 여러 기체를 이어서 물을 때는 한 번 더
+                res.Asked.Add(best);
+                foreach (var p in l) { p.Units = new List<string> { best }; if (have.Add(p.Id)) fresh++; res.Posts.Add(p); }
+                state[OlderKey(best, dl)] = l.Count < PageSize ? "-1|0" : (page + 1) + "|" + l.Min(p => dl ? p.Downloads : p.Created);
             }
         }
         catch (Exception ex) { res.Error = ErrText(ex); }
         return res;
     }
-    public static void MergeOlder(AlertState st, WatchItem w, OlderResult r, bool dl)
+    public static void MergeOlder(AlertState st, List<WatchItem> watch, OlderResult r, bool dl)
     {
+        foreach (var u in r.Asked) Renew(st, u);
         var by = new Dictionary<long, SkinPost>(); foreach (var p in st.Posts) by[p.Id] = p; var known = new HashSet<long>(st.Known);
         foreach (var p in r.Posts)
         {
-            SkinPost q;
-            if (by.TryGetValue(p.Id, out q)) { if (!q.Units.Contains(w.Unit)) q.Units.Add(w.Unit); if (p.Imgs.Count > 0) q.Imgs = p.Imgs; if (p.Downloads >= 0) q.Downloads = p.Downloads; if (!dl) q.Dl = false; continue; }
-            if (!known.Contains(p.Id) && w.On && w.Base > 0 && p.Created > w.Base - 86400) continue;   // 아직 알리지 않은 새 글은 30분 확인이 알리도록 남겨 둔다
-            p.Units = new List<string> { w.Unit }; p.Dl = dl; st.Posts.Add(p); by[p.Id] = p; if (known.Add(p.Id)) st.Known.Add(p.Id);
+            SkinPost q; string unit = p.Units[0]; var w = watch.FirstOrDefault(x => x.Unit == unit);
+            if (by.TryGetValue(p.Id, out q)) { if (!q.Units.Contains(unit)) q.Units.Add(unit); if (p.Imgs.Count > 0) q.Imgs = p.Imgs; if (p.Downloads >= 0) q.Downloads = p.Downloads; if (!dl) q.Dl = false; continue; }
+            if (w != null && !known.Contains(p.Id) && w.On && w.Base > 0 && p.Created > w.Base - 86400) continue;   // 아직 알리지 않은 새 글은 30분 확인이 알리도록 남겨 둔다
+            p.Dl = dl; st.Posts.Add(p); by[p.Id] = p; if (w != null && known.Add(p.Id)) st.Known.Add(p.Id);   // 닮은 기체에서만 본 글은 Known 에 안 넣는다: 내 기체 새 글이면 나중에 알려야 하니까
         }
-        foreach (var kv in r.State) st.Older[kv.Key] = kv.Value;
+        foreach (var kv in r.State) if (r.Asked.Contains(kv.Key.Split('|')[0])) st.Older[kv.Key] = kv.Value;
     }
-
     public static string ErrText(Exception ex)
     {
         var we = ex as WebException;
@@ -293,23 +336,22 @@ static class AlertCore
     // 확인 결과를 목록에 합치고, 알릴 글을 돌려준다
     public static List<SkinPost> Merge(AlertState st, List<WatchItem> watch, CheckResult r, long now)
     {
-        var known = new HashSet<long>(st.Known); var news = new List<SkinPost>();
+        var known = new HashSet<long>(st.Known); var news = new List<SkinPost>(); foreach (var w in watch) if (r.Done.ContainsKey(w.Unit)) Renew(st, w.Unit);
+        var by = new Dictionary<long, SkinPost>(); foreach (var p in st.Posts) by[p.Id] = p;
         foreach (var p in r.Found)
         {
             // 확인이 중간에 끊긴 기체의 글은 다음 번에 (안 그러면 첫 확인 글이 알림으로 나온다)
             var ws = watch.Where(w => p.Units.Contains(w.Unit) && r.Done.ContainsKey(w.Unit)).ToList();
             if (ws.Count == 0) continue;
-            if (known.Contains(p.Id))
-            {
-                var q = st.Posts.FirstOrDefault(x => x.Id == p.Id);
-                if (q != null) { foreach (var w in ws) if (!q.Units.Contains(w.Unit)) q.Units.Add(w.Unit); if (p.Imgs.Count > 0) q.Imgs = p.Imgs; if (p.Downloads >= 0) q.Downloads = p.Downloads; q.Dl = false; }
-                continue;
-            }
-            p.Units = ws.Select(w => w.Unit).ToList();
+            var us = ws.Select(w => w.Unit).ToList(); SkinPost q; bool old = known.Contains(p.Id);
+            if (by.TryGetValue(p.Id, out q)) { q.Units = old ? q.Units.Union(us).ToList() : us.Union(q.Units).ToList(); if (p.Imgs.Count > 0) q.Imgs = p.Imgs; if (p.Downloads >= 0) q.Downloads = p.Downloads; q.Dl = false; }
+            else if (old) continue;
+            else { q = p; q.Units = us; st.Posts.Add(q); by[q.Id] = q; }
+            if (old) continue;
             // 하루 여유: 검토가 늦어 뒤늦게 보이는 글
-            p.New = ws.Any(w => w.Base > 0 && p.Created > w.Base - 86400);
-            known.Add(p.Id); st.Known.Add(p.Id); st.Posts.Add(p);
-            if (p.New) news.Add(p);
+            q.New = ws.Any(w => w.On && w.Base > 0 && q.Created > w.Base - 86400);
+            known.Add(q.Id); st.Known.Add(q.Id);
+            if (q.New) news.Add(q);
         }
         foreach (var w in watch) if (w.Base == 0 && r.Done.ContainsKey(w.Unit)) w.Base = now;
         return news.OrderByDescending(p => p.Created).ToList();
@@ -455,8 +497,9 @@ static class AlertCore
 
     // ---------- 게임 상태 ----------
     public static bool IsBattleTitle(string t) { return new[] { "전투 중", "대기 중", "시험 비행", "In battle", "Waiting for", "Test Flight" }.Any(k => (t ?? "").IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0); }
+    public static bool? TestBattle;   // 점검용
     public static bool InBattle()
-    {
+    { if (TestBattle != null) return TestBattle.Value;
         foreach (var p in Process.GetProcessesByName("aces")) using (p) try { if (IsBattleTitle(p.MainWindowTitle)) return true; } catch { }
         return false;
     }
@@ -481,12 +524,12 @@ static class AlertCore
         {
             if (!string.IsNullOrEmpty(api) && api != "-") ApiUrl = api;
             var ws = LoadWatch(dir); var st = LoadState(dir);
-            var r = Check(ws.Where(w => w.On).ToList(), new HashSet<long>(st.Known), true);
-            var news = Merge(st, ws, r, Unix(DateTime.UtcNow));
+            var must = ws.Where(w => w.On || !st.Exact.Contains(w.Unit)).ToList(); var r = Check(must, new HashSet<long>(st.Known));
+            var news = Merge(st, must, r, Unix(DateTime.UtcNow));
             SaveState(dir, st); SaveWatch(dir, ws);
             sb.AppendLine("오류: " + (r.Error ?? "없음")); sb.AppendLine("본 글 " + r.Found.Count + ", 목록 " + st.Posts.Count + ", 새 글 " + news.Count);
             if (news.Count > 0) { string a, b; NoticeText(news, ws, out a, out b); sb.AppendLine("알림: [" + a + "] " + b.Replace("\n", " / ")); }
-            foreach (var w in ws) sb.AppendLine((w.On ? "켬 " : "끔 ") + w.Unit + " #" + w.Tag + " 기준=" + w.Base + " 글=" + st.Posts.Count(p => p.Units.Contains(w.Unit)));
+            foreach (var w in ws) sb.AppendLine((w.On ? "켬 " : "끔 ") + w.Unit + " 기준=" + w.Base + " 글=" + st.Posts.Count(p => p.Units.Contains(w.Unit)));
             foreach (var p in st.Posts.Take(30)) sb.AppendLine((p.New ? "NEW " : "    ") + p.Id + " " + Local(p.Created).ToString("MM-dd HH:mm") + " [" + string.Join(",", p.Units) + "] " + p.Title + " | " + p.Author + " | " + p.FileName + " zip=" + p.IsZip());
             foreach (var p in st.Posts.Take(thumbs)) try { using (var im = LoadThumb(dir, p, true)) sb.AppendLine("사진 " + p.Id + " " + (im == null ? "없음" : im.Width + "x" + im.Height)); } catch (Exception ex) { sb.AppendLine("사진 오류 " + p.Id + " " + ex.Message); }
         }
@@ -666,10 +709,12 @@ class CardGrid : Control
     }
     protected override void OnMouseDoubleClick(MouseEventArgs e)
     {
-        base.OnMouseDoubleClick(e); int i = At(e.Location); if (i >= 0 && i < Cards && e.Button == MouseButtons.Left && !OnButton(e.Location, RectOf(i))) Open(i);
+        base.OnMouseDoubleClick(e); int i = At(e.Location); if (i >= 0 && i < Cards && e.Button == MouseButtons.Left && !OnButton(e.Location, RectOf(i)) && !(HasDel(i) && DelOf(RectOf(i)).Contains(e.Location))) Open(i);
     }
     // 카드 오른쪽 아래 [받아서 넣기] 자리
     public Rectangle ButtonOf(Rectangle c) { return new Rectangle(c.Right - S(126), c.Bottom - S(44), S(114), S(32)); }
+    public Rectangle DelOf(Rectangle c) { var b = ButtonOf(c); return new Rectangle(b.X - S(66), b.Y, S(60), b.Height); }   // 그 왼쪽 [삭제] 자리 (넣은 스킨만)
+    public Func<int, bool> HasDel;
     public bool OnButton(Point p, Rectangle c) { return ButtonOf(c).Contains(p); }
     protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down || k == Keys.Enter || base.IsInputKey(k); }
     protected override void OnKeyDown(KeyEventArgs e)
@@ -705,8 +750,8 @@ partial class MainForm
 
     string alertDir; List<WatchItem> watch = new List<WatchItem>(); AlertState alertState = new AlertState();
     DarkList wList, pList; Header aHead; Label aInfo; Button aOpenBtn, aBigBtn, aCheckBtn;  CheckBox aStartup; bool loadingStartup;
-    NotifyIcon tray; System.Windows.Forms.Timer alertTimer; DateTime nextCheck = DateTime.MaxValue, lastOk = DateTime.MinValue; string alertError; int checkNo; Button[] aKind;
-    int postKind, viewKind; string viewUnit, viewNation; Button aAlertBtn;
+    NotifyIcon tray; System.Windows.Forms.Timer alertTimer; DateTime nextCheck = DateTime.MaxValue, lastOk = DateTime.MinValue; string alertError; Button[] aKind;
+    int postKind, viewKind; string viewUnit, viewNation; Button aAlertBtn, aTwinBtn, aTwinPick; bool twinOn;   // twinOn = [닮은 기체도 보기]. 다른 기체를 고르면 꺼진다
     CardGrid grid; bool bigView;   // 전체화면이면 글 목록 대신 큰 사진 카드
     readonly HashSet<long> bigTried = new HashSet<long>();
     readonly MoreRow moreRow = new MoreRow(); bool olderBusy, olderAsked; string olderError; bool autoOlder = true, sortDl; Button[] aSort;   // 목록 맨 아래가 보이면 이전 글을 이어서 불러온다
@@ -756,6 +801,7 @@ partial class MainForm
 
     void InitAlert()
     {
+        Activated += delegate { if (ready.Count > 0 || failText != null) Ui(ShowWaiting); };
         if (TrayOn)
         {
             tray = new NotifyIcon { Text = Lang.T("워썬더 모드 매니저", "War Thunder Mod Manager"), Visible = true };
@@ -896,17 +942,72 @@ partial class MainForm
         if (dl) { aSort[1].PerformClick(); var g = pList.Items.OfType<SkinPost>().ToList(); sb.AppendLine("전체 보기 다운로드순=" + g.Zip(g.Skip(1), (x, y) => x.Downloads >= y.Downloads).All(x => x) + " " + g.Count + "개"); }
         ClickRow(w); var t0 = DateTime.Now; double gap = 0; var last = DateTime.Now; int step = 0, before = -1;
         Func<List<SkinPost>> now = () => pList.Items.OfType<SkinPost>().ToList();
-        while ((DateTime.Now - t0).TotalSeconds < 50 && (now().Count < want || (dl && AlertCore.DlCutoff(alertState.Older, w) == long.MaxValue)) && !(AlertCore.OlderDone(alertState.Older, w, dl) && !olderBusy) && olderError == null)
+        while ((DateTime.Now - t0).TotalSeconds < 50 && (now().Count < want || (dl && AlertCore.DlCutoff(alertState.Older, new[] { w.Unit }) == long.MaxValue)) && !(AlertCore.OlderDone(alertState.Older, new[] { w.Unit }, dl) && !olderBusy) && olderError == null)
         {
             if (!olderBusy && now().Count != before) { before = now().Count; step++; pList.TopIndex = pList.Items.Count - 1; Shot(this, png + "_step.png");   /* 화면 밖 창은 스스로 그리지 않아서 직접 그리게 한다 */ last = DateTime.Now; }
             Application.DoEvents(); gap = Math.Max(gap, (DateTime.Now - last).TotalMilliseconds); Thread.Sleep(10); last = DateTime.Now;
         }
-        var l = now(); sb.AppendLine(w.Name + ": 한 달 " + recent + "개 -> " + l.Count + "개, 끝=" + AlertCore.OlderDone(alertState.Older, w, dl) + ", 오류=" + (olderError ?? "없음") + ", " + (int)(DateTime.Now - t0).TotalSeconds + "초, 가장 긴 멈춤 " + (int)gap + "ms");
+        var l = now(); sb.AppendLine(w.Name + ": 한 달 " + recent + "개 -> " + l.Count + "개, 끝=" + AlertCore.OlderDone(alertState.Older, new[] { w.Unit }, dl) + ", 오류=" + (olderError ?? "없음") + ", " + (int)(DateTime.Now - t0).TotalSeconds + "초, 가장 긴 멈춤 " + (int)gap + "ms");
         sb.AppendLine("중복 없음=" + (l.Select(p => p.Id).Distinct().Count() == l.Count) + ", 순서 맞음=" + l.Zip(l.Skip(1), (x, y) => dl ? x.Downloads >= y.Downloads : x.Created >= y.Created).All(x => x) + ", 앞 횟수 " + string.Join(" ", l.Take(30).Select(p => p.Downloads)) + ", 새 글 표시 없음=" + !l.Any(p => p.New) + ", 가장 오래된 " + (l.Count > 0 ? AlertCore.Local(l[l.Count - 1].Created).ToString("yyyy-MM-dd") : "-") + ", 다운로드 " + AlertCore.Count(DownloadSum(l)));
         var re = AlertCore.LoadState(alertDir); sb.AppendLine("저장 뒤 다시 읽어도 같음=" + (re.Posts.Count == alertState.Posts.Count && re.Older.Count == alertState.Older.Count));
         int at = pList.TopIndex; pList.TopIndex = dl ? 0 : Math.Max(0, l.Count - 5); Pump(() => false, 2500); Shot(this, png + "_older.png");
         ClickRow(watch.First(x => x.Unit != unit)); ClickRow(w); sb.AppendLine("다른 기체 갔다 와도 그대로=" + (now().Count == l.Count)); autoOlder = false;
         if (dl) { aSort[0].PerformClick(); var c = now(); sb.AppendLine("최신순으로 돌아오면 " + c.Count + "개 (처음 한 달 " + recent + "개), 순서 맞음=" + c.Zip(c.Skip(1), (x, y) => x.Created >= y.Created).All(x => x)); } return sb.ToString();
+    }
+    // 점검용: 닮은 기체도 보기 (실제 사이트)
+    public string TestTwin(string png, string unit)
+    {
+        var sb = new StringBuilder(); ShowPage(AlertPage); bad = 0; tl.Length = 0; var w = watch.First(x => x.Unit == unit); ClickRow(w); Func<List<SkinPost>> now = () => pList.Items.OfType<SkinPost>().ToList();
+        Pump(() => !olderBusy && !olderAsked, 20000); var own = now(); var tw = AlertCore.TwinsOf(unit); var kn = alertState.Known.ToList(); int news = alertState.Posts.Count(p => p.New);
+        Ck("단추 보임 " + aTwinBtn.Text, aTwinBtn.Visible == tw.Length > 0 && tw.Length > 0); Ck("처음은 내 기체만 " + own.Count, !twinOn && own.All(p => p.Units.Contains(unit))); Shot(this, png + "_own.png");
+        foreach (bool dl in new[] { false, true })
+        {
+            if (dl) aSort[1].PerformClick(); if (!twinOn) aTwinBtn.PerformClick(); Shot(this, png + "_wait" + (dl ? "D" : "N") + ".png"); var t0 = DateTime.Now;
+            Pump(() => olderError != null || !olderBusy && !ViewSet.Any(u => AlertCore.NotAsked(alertState.Older, u, dl)), 45000); double sec = (DateTime.Now - t0).TotalSeconds; Pump(() => false, 4000); var l = now();
+            Ck((dl ? "다운로드순 " : "최신순 ") + l.Count + "개, " + sec.ToString("0.0") + "초, 오류 " + (olderError ?? "없음"), olderError == null && l.Count > 0);
+            Ck("  중복 없음, 순서 맞음, 닮은 기체 안의 글만", l.Select(p => p.Id).Distinct().Count() == l.Count && l.Zip(l.Skip(1), (x, y) => dl ? x.Downloads >= y.Downloads : x.Created >= y.Created).All(x => x) && l.All(p => p.Units.Any(u => u == unit || tw.Contains(u))));
+            Ck("  기체별 글 수 " + string.Join(" ", ViewSet.Select(u => u + "=" + l.Count(p => p.Units.Contains(u)))), l.Any(p => !p.Units.Contains(unit)));
+            var o = l.FirstOrDefault(p => !p.Units.Contains(unit)); if (o != null) { Ck("  남의 기체 표시: " + SubText(o, false), SubText(o, false).Contains(Lang.T("용", "For "))); pList.TopIndex = Math.Max(0, l.IndexOf(o) - 1); Pump(() => false, 2500); }
+            Shot(this, png + (dl ? "_dl.png" : "_new.png")); int c0 = l.Count; int tr = 0; do { pList.TopIndex = pList.Items.Count - 1; Shot(this, png + "_tmp.png"); Pump(() => olderBusy, 3000); Pump(() => !olderBusy, 40000); } while (++tr < 5 && now().Count == c0 && olderError == null); var l2 = now();
+            Ck("  내리면 이어짐 " + c0 + " -> " + l2.Count + " (" + tr + "번), 앞부분 그대로", (l2.Count > c0 || AlertCore.OlderDone(alertState.Older, ViewSet, dl)) && l2.Take(c0).Select(p => p.Id).SequenceEqual(l.Select(p => p.Id)));
+        }
+        Ck("받을 때 내 기체로", viewUnit == unit);
+        SetBigView(true); Shot(this, png + "_big.png"); SetBigView(false); aSort[0].PerformClick(); aTwinBtn.PerformClick(); var back = now();
+        Ck("끄면 내 기체만 " + back.Count, !twinOn && back.All(p => p.Units.Contains(unit)) && own.All(p => back.Contains(p)));
+        aTwinBtn.PerformClick(); Ck("다시 켜면 바로 나옴 " + now().Count, twinOn && now().Any(p => !p.Units.Contains(unit))); ClickRow(watch.First(x => x.Unit != unit)); Ck("다른 기체를 고르면 꺼짐", !twinOn);
+        ClickRow(wList.Items.Cast<object>().OfType<KindRow>().First()); Ck("전체에는 안 섞임, 단추 없음", now().All(p => p.Units.Any(u => watch.Any(x => x.Unit == u))) && !aTwinBtn.Visible);
+        Ck("새 글 표시 그대로 " + news, alertState.Posts.Count(p => p.New) == news); var add = alertState.Known.Except(kn).ToList(); Ck("본 글 목록에는 내 목록 기체만 +" + add.Count, add.All(id => alertState.Posts.First(p => p.Id == id).Units.Any(u => watch.Any(x => x.Unit == u))));
+        // 닮은 기체로 먼저 본 글이 내 기체 새 글로 올라오면 알려야 한다
+        var t = alertState.Posts.FirstOrDefault(p => !alertState.Known.Contains(p.Id)); if (t != null)
+        {
+            var wm = new List<WatchItem> { new WatchItem { Unit = "zz", Name = "zz", On = true, Base = 1000 } }; var r = new CheckResult(); r.Done["zz"] = true; r.Found.Add(new SkinPost { Id = t.Id, Title = t.Title, Units = { "zz" }, Created = t.Created, Downloads = 5 }); int pc = alertState.Posts.Count;
+            var n1 = AlertCore.Merge(alertState, wm, r, 2000); Ck("먼저 본 글도 알림", n1.Count == 1 && n1[0] == t && t.New && t.Units[0] == "zz" && alertState.Posts.Count == pc); Ck("두 번은 안 알림", AlertCore.Merge(alertState, wm, r, 2000).Count == 0);
+        }
+        return "틀림 " + bad + "\r\n" + tl;
+    }
+    // 점검용: 닮은 기체 고르기. unit = 닮은 기체가 있는 것, none = 하나도 없는 것
+    public string TestPick(string png, string unit, string none)
+    {
+        ShowPage(AlertPage); bad = 0; tl.Length = 0; var auto = AlertCore.AutoTwins(unit).Take(AlertCore.TwinMax).ToArray(); string cfg = Path.Combine(alertDir, "닮은기체_내설정.txt"), auto0 = File.ReadAllText(Path.Combine(alertDir, "닮은기체.txt"));
+        ClickRow(watch.First(x => x.Unit == unit)); Ck("단추 둘 다 보임", aTwinBtn.Visible && aTwinPick.Visible && aTwinPick.Left > aTwinBtn.Left); Shot(this, png + "_bar.png");
+        onModal = f => { var p = (TwinPick)f; Shot(f, png + "_pick.png"); Ck("처음 고른 것 = 자동 " + p.Chosen().Count + "/" + p.List.Items.Count, p.Chosen().SequenceEqual(auto)); p.Toggle(0); f.DialogResult = DialogResult.Cancel; };
+        aTwinPick.PerformClick(); Ck("취소하면 그대로", AlertCore.TwinsOf(unit).SequenceEqual(auto) && !File.Exists(cfg) && !twinOn);
+        string far = "f_14b"; onModal = f =>
+        {
+            var p = (TwinPick)f; p.Toggle(0); var me = onModal; onModal = f2 => { var b = f2.Controls.OfType<Panel>().SelectMany(x => x.Controls.OfType<TextBox>()).First(); b.Text = "F-14B"; Application.DoEvents(); Shot(f2, png + "_find.png"); var l = f2.Controls.OfType<ListBox>().First(); Ck("같은 종류만, 자기는 빠짐", l.Items.Count > 0 && l.Items.Cast<string[]>().All(a => a[0] != unit && a[4] == "공중")); l.SelectedIndex = l.Items.Cast<string[]>().ToList().FindIndex(a => a[0] == far); f2.Controls.OfType<Button>().First().PerformClick(); };
+            p.Add.PerformClick(); onModal = me; Ck("더한 것이 맨 위에 체크됨", ((TwinRow)p.List.Items[0]).Unit == far && ((TwinRow)p.List.Items[0]).On); p.AddUnit(far); Ck("두 번 더해도 하나", p.Chosen().Count(u => u == far) == 1);
+            Application.DoEvents(); Shot(f, png + "_pick2.png"); p.Ok.PerformClick();
+        };
+        aTwinPick.PerformClick(); var want = new[] { far }.Concat(auto.Skip(1)).ToArray(); Ck("확인하면 바로 보여 줌: " + string.Join(",", AlertCore.TwinsOf(unit)), twinOn && AlertCore.TwinsOf(unit).SequenceEqual(want) && ViewSet.SequenceEqual(new[] { unit }.Concat(want)));
+        Ck("뺀 기체는 맞추지도 않음, 더한 기체는 맞춤", !AlertCore.FitsOf(unit).Contains(auto[0]) && AlertCore.FitsOf(unit)[0] == far && AlertCore.CanFit(far, unit));
+        Pump(() => olderError != null || !olderBusy && !ViewSet.Any(u => AlertCore.NotAsked(alertState.Older, u, false)), 45000); Pump(() => false, 1500); Ck("더한 기체 스킨이 나옴 " + pList.Items.OfType<SkinPost>().Count(p => p.Units.Contains(far)) + ", 뺀 기체만의 것은 없음, 오류 " + (olderError ?? "없음"), (pList.Items.OfType<SkinPost>().Any(p => p.Units.Contains(far)) || alertState.Posts.Any(p => p.Units.Contains(far))) && pList.Items.OfType<SkinPost>().All(p => p.Units.Any(u => ViewSet.Contains(u)))); Shot(this, png + "_list.png");
+        string blk = "replace_tex{\r\n from:t=\"" + AlertCore.Twins[far].Bases[0] + "_c*\"\r\n to:t=\"" + Path.GetFileName(cfg) + "\"\r\n}\r\n"; string ft = SkinCore.FitBlk(blk, alertDir, far, unit, new HashSet<string>(StringComparer.OrdinalIgnoreCase)); Ck("더한 기체 스킨을 내 기체 이름으로", ft != null && ft.Contains("from:t=\"" + AlertCore.Twins[unit].Bases[0] + "_c*\"")); Ck("뺀 기체는 안 맞춤", SkinCore.FitBlk(blk.Replace(AlertCore.Twins[far].Bases[0], AlertCore.Twins[auto[0]].Bases[0]), alertDir, auto[0], unit, new HashSet<string>()) == null);
+        AlertCore.LoadNations(alertDir); Ck("다시 읽어도 같음", AlertCore.TwinsOf(unit).SequenceEqual(want)); Ck("원래 표는 그대로", File.ReadAllText(Path.Combine(alertDir, "닮은기체.txt")) == auto0);
+        ClickRow(watch.First(x => x.Unit == none)); Ck("없는 기체: 추가 단추만 [" + aTwinPick.Text + "]", !aTwinBtn.Visible && aTwinPick.Visible && AlertCore.TwinsOf(none).Length == 0); Shot(this, png + "_none.png");
+        onModal = f => { var p = (TwinPick)f; Shot(f, png + "_pick0.png"); p.AddUnit(unit); p.Ok.PerformClick(); }; aTwinPick.PerformClick(); Ck("없던 기체에도 추가됨", twinOn && AlertCore.TwinsOf(none).SequenceEqual(new[] { unit }) && aTwinBtn.Visible);
+        onModal = f => { var p = (TwinPick)f; var us = AlertCore.Nations.Keys.Where(u => u != none && !AlertCore.Grounds.Contains(u)).Take(20).ToList(); foreach (var u in us) p.AddUnit(u); Ck("많아도 " + AlertCore.TwinCap + "개까지", p.Chosen().Count == AlertCore.TwinCap); Application.DoEvents(); Shot(f, png + "_full.png"); p.Reset.PerformClick(); Ck("처음대로", p.Chosen().Count == 0); p.Ok.PerformClick(); }; aTwinPick.PerformClick(); Ck("다 빼면 내 기체만", !twinOn && AlertCore.TwinsOf(none).Length == 0 && !aTwinBtn.Visible);
+        ClickRow(watch.First(x => x.Unit == unit)); onModal = f => { var p = (TwinPick)f; p.Reset.PerformClick(); p.Ok.PerformClick(); }; aTwinPick.PerformClick(); Ck("처음대로 돌아옴", AlertCore.TwinsOf(unit).SequenceEqual(auto) && AlertCore.TwinEdits.Count == 0);
+        ClickRow(wList.Items.Cast<object>().OfType<KindRow>().First()); Ck("전체에는 단추 없음", !aTwinPick.Visible && !aTwinBtn.Visible); onModal = null; return "틀림 " + bad + "\r\n" + tl;
     }
     // 점검용: 전체화면 켜고 끄기, 카드 고르기, 두 번 누르기, 휠, 이전 글
     public string TestFull(string png, string unit)
@@ -998,8 +1099,10 @@ partial class MainForm
     }
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
 
+    static Action<string, string> TestBalloon;   // 점검용
     void Balloon(string title, string text, Action click)
     {
+        if (TestBalloon != null) { TestBalloon(title, text); return; }
         if (tray == null || TrayTest) return;
         balloonClick = click; tray.ShowBalloonTip(10000, title, text, ToolTipIcon.None);
     }
@@ -1014,18 +1117,20 @@ partial class MainForm
             pendingNotice.Clear();
             Balloon(a, b, delegate { ShowFromTray(AlertPage); SelectPost(id); });
         }
-        if (ready.Count > 0) InstallReady();
+        if (ready.Count > 0 || failText != null || tellDone != null) { if (InFront) ShowWaiting(); else TellReady(); }
         if (Visible && curPage == AlertPage) UpdateAlertInfo();
     }
 
+    // 알림이 꺼진 기체도 기체 필터로 처음 한 번은 찾아서 목록을 정리한다 (알리지는 않는다)
+    bool MustCheck(WatchItem w) { return w.On || !alertState.Exact.Contains(w.Unit); }
     void StartCheck(bool byUser)
     {
         if (checking || NoActivate) return;
-        var ws = watch.Where(w => w.On).Select(w => new WatchItem { Unit = w.Unit, Tag = w.Tag, Base = w.Base, On = true, Name = w.Raw }).ToList();
+        var ws = watch.Where(MustCheck).Select(w => new WatchItem { Unit = w.Unit, Base = w.Base, On = true, Name = w.Raw }).ToList();
         if (ws.Count == 0) { nextCheck = DateTime.Now.AddMinutes(CheckMinutes); alertError = null; UpdateAlertInfo(); return; }
-        checking = true; AlertCore.Progress = ""; UpdateAlertInfo(); bool both = checkNo++ % 4 == 0;
+        checking = true; AlertCore.Progress = ""; UpdateAlertInfo();
         var known = new HashSet<long>(alertState.Known);
-        ThreadPool.QueueUserWorkItem(delegate { var r = AlertCore.Check(ws, known, both); Ui(delegate { EndCheck(r, byUser); }); });
+        ThreadPool.QueueUserWorkItem(delegate { var r = AlertCore.Check(ws, known); Ui(delegate { EndCheck(r, byUser); }); });
     }
 
     void EndCheck(CheckResult r, bool byUser)
@@ -1035,8 +1140,8 @@ partial class MainForm
         nextCheck = DateTime.Now.AddMinutes(r.Error == null ? CheckMinutes : RetryMinutes);
         try
         {
-            // 확인하는 동안 끄거나 지운 기체는 뺀다
-            var news = AlertCore.Merge(alertState, watch.Where(w => w.On).ToList(), r, AlertCore.Unix(DateTime.UtcNow));
+            // 확인하는 동안 지운 기체는 빠지고, 끈 기체는 목록에만 넣는다 (알리지 않음)
+            var news = AlertCore.Merge(alertState, watch, r, AlertCore.Unix(DateTime.UtcNow));
             AlertCore.SaveState(alertDir, alertState); SaveWatch();
             pendingNotice.AddRange(news);
             if (watch.Any(w => w.On && w.Base == 0) && r.Error == null) nextCheck = DateTime.Now;   // 확인하는 동안 추가한 기체
@@ -1092,6 +1197,8 @@ partial class MainForm
         aAlertBtn = Btn(Lang.T("알림 끄기", "Turn alerts off"), delegate { var w = watch.FirstOrDefault(x => x.Unit == viewUnit); if (w != null) ToggleWatch(w); }, S(92)); aAlertBtn.Visible = false;
         aSort = new[] { Btn(Lang.T("최신순", "Newest"), delegate { SetSort(false); }, S(76)), Btn(Lang.T("다운로드순", "Most downloaded"), delegate { SetSort(true); }, S(96)) };
         var bar = new Panel { Height = S(32), Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, S(8)) };
+        aTwinPick = Btn("", delegate { EditTwins(); }, S(116)); aTwinPick.Visible = false; aTwinPick.Dock = DockStyle.Left; bar.Controls.Add(aTwinPick); aTwinGap = new Panel { Dock = DockStyle.Left, Width = S(6) }; bar.Controls.Add(aTwinGap);
+        aTwinBtn = Btn("", delegate { SetTwin(!twinOn); }, S(160)); aTwinBtn.Visible = false; aTwinBtn.Dock = DockStyle.Left; bar.Controls.Add(aTwinBtn); bar.Controls.Add(new Panel { Dock = DockStyle.Left, Width = S(6) });
         foreach (var b in new[] { aSort[1], aSort[0] }) { b.Dock = DockStyle.Left; bar.Controls.Add(b); if (b == aSort[1]) bar.Controls.Add(new Panel { Dock = DockStyle.Left, Width = S(6) }); }
         aAlertBtn.Dock = DockStyle.Right; bar.Controls.Add(aAlertBtn);
         aInfo = new Label { AutoSize = true, ForeColor = CSub, Margin = new Padding(0, S(4), 0, S(8)) };
@@ -1100,8 +1207,10 @@ partial class MainForm
         pList.Intercept = delegate (int i, int x)
         {
             if (pList.Items[i] is MoreRow) { olderError = null; StartOlder(); return true; }
+            var p = pList.Items[i] as SkinPost; bool del = p != null && p.CanDelete && x >= pList.ClientSize.Width - S(202) && x < pList.ClientSize.Width - S(134);
+            if (del) { pList.SelectedIndex = i; Ui(delegate { Safe(delegate { DeletePost(p); }); }); return true; }
             if (x < pList.ClientSize.Width - S(136)) return false;
-            var p = pList.Items[i] as SkinPost; if (p == null) return true; pList.SelectedIndex = i;
+            if (p == null) return true; pList.SelectedIndex = i;
             Safe(delegate { GetPost(p); }); return true;
         };
         pList.MouseDoubleClick += delegate (object s, MouseEventArgs e)
@@ -1115,11 +1224,13 @@ partial class MainForm
         var holder = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0) }; holder.Controls.Add(pList); holder.Controls.Add(aEmpty);
         pList.Resize += delegate { int rh = pList.Width > S(800) ? S(184) : S(84); if (pList.ItemHeight != rh) pList.ItemHeight = rh; pList.Invalidate(); };   // 창이 넓으면 줄과 사진도 크게
         grid = new CardGrid(sc) { Dock = DockStyle.Fill, BackColor = CBg, Items = pList.Items, Visible = false, DrawCard = DrawCard };
+        grid.HasDel = delegate (int i) { var p = pList.Items[i] as SkinPost; return p != null && p.CanDelete; };
         grid.Pick = delegate (int i) { pList.SelectedIndex = i; };
         grid.Open = delegate (int i) { var p = pList.Items[i] as SkinPost; if (p != null) Safe(delegate { ShowBig(p); }); };
         grid.Press = delegate (int i, Point at, Rectangle c)
         {
             var p = pList.Items[i] as SkinPost; if (p == null) { olderError = null; StartOlder(); return true; }
+            if (p.CanDelete && grid.DelOf(c).Contains(at)) { Ui(delegate { Safe(delegate { DeletePost(p); }); }); return true; }
             if (!grid.OnButton(at, c)) return false; Safe(delegate { GetPost(p); }); return true;
         };
         grid.Scrolled = delegate { LoadThumbs(); };
@@ -1181,11 +1292,88 @@ partial class MainForm
     void PickView(object o)
     {
         var w = o as WatchItem; var k = o as KindRow; if (w == null && k == null) return;
-        olderError = null; if (w != null) viewUnit = w.Unit; else { viewUnit = null; viewKind = k.Kind; viewNation = k.Nation; }
+        olderError = null; twinOn = false; if (w != null) viewUnit = w.Unit; else { viewUnit = null; viewKind = k.Kind; viewNation = k.Nation; }
         FillPosts(); if (pList.Items.Count > 0) { pList.SelectedIndex = 0; pList.TopIndex = 0; grid.SetTop(0); }
         UpdateAlertInfo(); LoadThumbs();
     }
-    bool InView(SkinPost p) { return viewUnit != null ? p.Units.Contains(viewUnit) : InKind(p, viewKind, viewNation); }
+    Panel aTwinGap;
+    // 닮은 기체를 직접 고른다. 고른 것은 바로 보여 준다
+    void EditTwins()
+    {
+        string unit = viewUnit; if (unit == null) return;
+        using (var f = new TwinPick(this, unit)) if (RunDlg(f) == DialogResult.OK) Safe(delegate { ApplyTwins(unit, f.Chosen()); });
+    }
+    void ApplyTwins(string unit, List<string> on)
+    {
+        AlertCore.SetTwins(alertDir, unit, on); viewSetKey = null; if (viewUnit == unit) SetTwin(AlertCore.TwinsOf(unit).Length > 0);
+    }
+    class TwinRow { public string Unit; public bool On; public int Kind; }   // Kind 0 = 모델이 같음, 1 = 많이 닮음, 2 = 직접 추가
+    class QuietForm : Form { protected override bool ShowWithoutActivation { get { return NoActivate; } } }
+    static Action<Form> onModal;   // 점검용
+    DialogResult RunDlg(Form f)
+    {
+        if (!NoActivate) { var o = ActiveForm; return f.ShowDialog(o != null && !o.InvokeRequired ? o : this); }
+        f.StartPosition = FormStartPosition.Manual; f.Location = new Point(-6000, -5000); f.Show(); Application.DoEvents(); if (onModal != null) onModal(f); var r = f.DialogResult; f.Hide(); return r;
+    }
+    class TwinPick : QuietForm
+    {
+        readonly MainForm o; readonly string unit; public readonly ListBox List; public readonly Button Ok, Add, Reset; readonly Label note;
+        public List<string> Chosen() { return List.Items.Cast<TwinRow>().Where(r => r.On).Select(r => r.Unit).ToList(); }
+        public TwinPick(MainForm owner, string unit)
+        {
+            o = owner; this.unit = unit; Func<int, int> S = o.S; Text = Lang.T("닮은 기체 고르기", "Choose look-alikes"); Font = o.Font; ClientSize = new Size(S(560), S(520)); StartPosition = FormStartPosition.CenterParent; MinimizeBox = MaximizeBox = ShowInTaskbar = ShowIcon = false; BackColor = CBg; ForeColor = CFg; MinimumSize = new Size(S(480), S(360));
+            var head = new Label { Dock = DockStyle.Top, Height = S(40), Text = UnitLabel(unit), Font = new Font("맑은 고딕", 12f, FontStyle.Bold), TextAlign = ContentAlignment.BottomLeft, Padding = new Padding(S(12), 0, 0, 0) };
+            note = new Label { Dock = DockStyle.Top, Height = S(46), ForeColor = CSub, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(S(13), 0, S(8), 0) };
+            var l = o.NewList(S(38)); List = l; l.DrawItem += DrawRow; l.Font = new Font("맑은 고딕", 10f);
+            l.MouseClick += delegate (object s, MouseEventArgs e) { int i = l.IndexFromPoint(e.Location); if (e.Button == MouseButtons.Left && i >= 0 && i < l.Items.Count && l.GetItemRectangle(i).Contains(e.Location)) Toggle(i); };
+            l.KeyDown += delegate (object s, KeyEventArgs e) { if (e.KeyCode == Keys.Space && l.SelectedIndex >= 0) { Toggle(l.SelectedIndex); e.Handled = true; } };
+            var bar = new Panel { Dock = DockStyle.Bottom, Height = S(54), Padding = new Padding(S(10), S(10), S(10), S(10)) };
+            Add = o.Btn(Lang.T("+ 기체 추가", "+ Add vehicle"), delegate { var p = o.PickUnit(Lang.T("닮은 기체로 추가", "Add as a look-alike"), Lang.T("추가", "Add"), false, unit); if (p != null) AddUnit(p[0]); }, S(110)); Add.Dock = DockStyle.Left;
+            Reset = o.Btn(Lang.T("처음대로", "Reset"), delegate { Fill(false); }, S(84)); Reset.Dock = DockStyle.Left;
+            var no = o.Btn(Lang.T("취소", "Cancel"), delegate { DialogResult = DialogResult.Cancel; }, S(80)); no.Dock = DockStyle.Right;
+            Ok = o.Btn(Lang.T("확인", "OK"), delegate { DialogResult = DialogResult.OK; }, S(90)); Ok.Dock = DockStyle.Right; o.MakePrimary(Ok);
+            Func<DockStyle, Panel> gap = d => new Panel { Dock = d, Width = S(6) };
+            bar.Controls.Add(Reset); bar.Controls.Add(gap(DockStyle.Left)); bar.Controls.Add(Add); bar.Controls.Add(Ok); bar.Controls.Add(gap(DockStyle.Right)); bar.Controls.Add(no);
+            Controls.Add(l); Controls.Add(note); Controls.Add(head); Controls.Add(bar); CancelButton = no; Fill(true); Shown += delegate { if (!NoActivate) l.Focus(); };
+        }
+        void Fill(bool mine)
+        {
+            var on = mine ? AlertCore.TwinsOf(unit).ToList() : AlertCore.AutoTwins(unit).Take(AlertCore.TwinMax).ToList(); var auto = AlertCore.AutoTwins(unit); Twin t; AlertCore.Twins.TryGetValue(unit, out t);
+            List.BeginUpdate(); List.Items.Clear();
+            foreach (var u in on.Where(x => !auto.Contains(x))) List.Items.Add(new TwinRow { Unit = u, On = true, Kind = 2 });
+            foreach (var u in auto) List.Items.Add(new TwinRow { Unit = u, On = on.Contains(u), Kind = t.Same.Contains(u) ? 0 : 1 });
+            List.EndUpdate(); Say();
+        }
+        void Say() { int n = Chosen().Count; note.ForeColor = CSub; note.Text = List.Items.Count == 0 ? Lang.T("자동으로 찾은 닮은 기체가 없어요. [+ 기체 추가]로 직접 넣을 수 있어요.", "No look-alikes were found automatically. Use [+ Add vehicle] to add your own.") : Lang.T("체크한 기체의 스킨이 같이 나와요  ·  ", "Skins of the checked vehicles are listed too  ·  ") + n + Lang.T("개 고름 (", " chosen (up to ") + AlertCore.TwinCap + Lang.T("개까지)", ")"); }
+        bool Full() { if (Chosen().Count < AlertCore.TwinCap) return false; note.ForeColor = CWarn; note.Text = AlertCore.TwinCap + Lang.T("개까지 고를 수 있어요. 다른 기체의 체크를 먼저 풀어 주세요.", " is the limit. Uncheck another vehicle first."); return true; }
+        public void Toggle(int i) { var r = (TwinRow)List.Items[i]; if (!r.On && Full()) return; r.On = !r.On; List.Invalidate(); Say(); }
+        public void AddUnit(string u)
+        {
+            if (u == unit) return; int i = List.Items.Cast<TwinRow>().ToList().FindIndex(r => r.Unit == u);
+            if (i >= 0) { if (!((TwinRow)List.Items[i]).On) Toggle(i); List.SelectedIndex = i; return; }
+            if (Full()) return; List.Items.Insert(0, new TwinRow { Unit = u, On = true, Kind = 2 }); List.SelectedIndex = 0; List.TopIndex = 0; Say();
+        }
+        void DrawRow(object s, DrawItemEventArgs e)
+        {
+            if (e.Index < 0) return; Func<int, int> S = o.S; var r = (TwinRow)List.Items[e.Index]; var g = e.Graphics; var b = e.Bounds;
+            using (var bg = new SolidBrush((e.State & DrawItemState.Selected) != 0 ? CSel : CPanel)) g.FillRectangle(bg, b);
+            int z = S(16); var c = new Rectangle(b.X + S(14), b.Y + (b.Height - z) / 2, z, z);
+            if (r.On) { using (var br = new SolidBrush(CAccent)) g.FillRectangle(br, c); using (var p = new Pen(CDark, S(2))) { var sm = g.SmoothingMode; g.SmoothingMode = SmoothingMode.AntiAlias; g.DrawLines(p, new[] { new Point(c.X + z / 4, c.Y + z / 2), new Point(c.X + z * 9 / 20, c.Y + z * 7 / 10), new Point(c.X + z * 4 / 5, c.Y + z * 3 / 10) }); g.SmoothingMode = sm; } }
+            else using (var p = new Pen(CMuted)) g.DrawRectangle(p, c.X, c.Y, z - 1, z - 1);
+            var f = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix; string k = r.Kind == 0 ? Lang.T("모양 같음", "Same shape") : r.Kind == 1 ? Lang.T("많이 닮음", "Very similar") : Lang.T("직접 추가", "Added by you");
+            if (!AlertCore.CanFit(r.Unit, unit)) k += Lang.T("  ·  보기만", "  ·  view only");
+            int w = S(170); TextRenderer.DrawText(g, UnitLabel(r.Unit), List.Font, new Rectangle(c.Right + S(10), b.Y, b.Width - w - c.Right - S(20) + b.X, b.Height), r.On ? CFg : CSub, f);
+            TextRenderer.DrawText(g, k, o.smallFont, new Rectangle(b.Right - w - S(10), b.Y, w, b.Height), CMuted, f | TextFormatFlags.Right);
+        }
+    }
+    string[] viewSet; string viewSetKey;   // 지금 보여 줄 기체 코드: 고른 기체 (+ 닮은 기체)
+    string[] ViewSet { get { string k = viewUnit + (twinOn ? "+" : ""); if (k != viewSetKey) { viewSetKey = k; viewSet = viewUnit == null ? new string[0] : new[] { viewUnit }.Concat(twinOn ? AlertCore.TwinsOf(viewUnit) : new string[0]).ToArray(); } return viewSet; } }
+    void SetTwin(bool on)
+    {
+        twinOn = on; olderError = null; FillPosts(); if (pList.Items.Count > 0) { pList.SelectedIndex = 0; pList.TopIndex = 0; grid.SetTop(0); }
+        UpdateAlertInfo(); LoadThumbs();
+    }
+    bool InView(SkinPost p) { return viewUnit != null ? p.Units.Any(u => ViewSet.Contains(u)) : InKind(p, viewKind, viewNation); }
     bool InKind(SkinPost p, int k, string nation) { return p.Units.Any(u => watch.Any(w => w.Unit == u && (k == 0 || w.Ground == (k == 2)) && (nation == null || w.Nation == nation))); }
     // 아는 글이 하나도 없으면 -1
     static long DownloadSum(IEnumerable<SkinPost> ps) { long n = -1; foreach (var p in ps) if (p.Downloads >= 0) n = Math.Max(n, 0) + p.Downloads; return n; }
@@ -1201,13 +1389,14 @@ partial class MainForm
         watch.Remove(w); SaveWatch(); FillWatch(); FillPosts(); UpdateAlertInfo();
     }
 
-    void AddWatch()
+    // 기체 하나를 찾아 고르는 창. raw = 표에 없는 코드도 그대로 받기, skip = 이 기체는 빼고 같은 종류(공중/지상)만
+    string[] PickUnit(string title, string okText, bool raw, string skip)
     {
         string file = Path.Combine(alertDir, "기체목록.txt");
         var all = new List<string[]>();
-        if (File.Exists(file)) foreach (var l in File.ReadAllLines(file, Encoding.UTF8)) { var a = l.TrimStart((char)0xFEFF).Split('\t'); if (a.Length >= 4) all.Add(a); }
+        if (File.Exists(file)) foreach (var l in File.ReadAllLines(file, Encoding.UTF8)) { var a = l.TrimStart((char)0xFEFF).Split('\t'); if (a.Length >= 4 && (skip == null || a[0] != skip && (a.Length > 4 && a[4] == "지상") == AlertCore.Grounds.Contains(skip))) all.Add(a); }
         string[] pick = null;
-        using (var f = new Form { Text = Lang.T("알림 받을 기체 추가", "Add a vehicle to watch"), ClientSize = new Size(S(520), S(460)), StartPosition = FormStartPosition.CenterParent, Font = Font, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, BackColor = CBg, ForeColor = CFg })
+        using (var f = new QuietForm { ShowIcon = false, Text = title, ClientSize = new Size(S(520), S(460)), StartPosition = FormStartPosition.CenterParent, Font = Font, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, BackColor = CBg, ForeColor = CFg })
         {
             var top = new Panel { Dock = DockStyle.Top, Height = S(52), Padding = new Padding(S(10), S(12), S(10), S(6)) };
             var box = new TextBox { Dock = DockStyle.Fill, BackColor = CField, ForeColor = CFg, BorderStyle = BorderStyle.FixedSingle, Font = new Font("맑은 고딕", 11f) };
@@ -1222,14 +1411,14 @@ partial class MainForm
                 TextRenderer.DrawText(e.Graphics, Lang.En && a.Length > 6 && a[6] != "" ? a[6] : a[1], lb.Font, new Rectangle(e.Bounds.X + S(12), e.Bounds.Y, e.Bounds.Width - S(230), e.Bounds.Height), CFg, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 TextRenderer.DrawText(e.Graphics, (a.Length > 5 ? Lang.Nation(a[5]) + "  ·  " : "") + a[0], smallFont, new Rectangle(e.Bounds.Right - S(218), e.Bounds.Y, S(206), e.Bounds.Height), CMuted, TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             };
-            var ok = new Button { Text = Lang.T("추가", "Add"), Dock = DockStyle.Bottom, Height = S(42) }; ok.FlatStyle = FlatStyle.Flat; MakePrimary(ok);
+            var ok = new Button { Text = okText, Dock = DockStyle.Bottom, Height = S(42) }; ok.FlatStyle = FlatStyle.Flat; MakePrimary(ok);
             Action fill = delegate
             {
                 string q = SearchKey(box.Text);
                 lb.BeginUpdate(); lb.Items.Clear();
                 foreach (var a in FindUnits(all, q).Take(300)) lb.Items.Add(a);
                 string code = box.Text.Trim().ToLowerInvariant();
-                if (lb.Items.Count == 0 && Regex.IsMatch(code, "^[a-z0-9_-]{3,60}$")) lb.Items.Add(new[] { code, Lang.T("코드 그대로 추가: ", "Add this code: ") + code, SearchKey(code), "", "공중" });
+                if (raw && lb.Items.Count == 0 && Regex.IsMatch(code, "^[a-z0-9_-]{3,60}$")) lb.Items.Add(new[] { code, Lang.T("코드 그대로 추가: ", "Add this code: ") + code, SearchKey(code), "", "공중" });
                 lb.EndUpdate(); if (lb.Items.Count > 0) lb.SelectedIndex = 0;
             };
             Action done = delegate { pick = lb.SelectedItem as string[]; if (pick != null) f.DialogResult = DialogResult.OK; };
@@ -1240,9 +1429,13 @@ partial class MainForm
             };
             ok.Click += delegate { done(); }; lb.DoubleClick += delegate { done(); };
             f.Controls.Add(lb); f.Controls.Add(top); f.Controls.Add(ok); f.AcceptButton = ok;
-            fill(); f.Shown += delegate { box.Focus(); };
-            if (f.ShowDialog(this) != DialogResult.OK || pick == null) return;
+            fill(); f.Shown += delegate { if (!NoActivate) box.Focus(); };
+            return RunDlg(f) == DialogResult.OK ? pick : null;
         }
+    }
+    void AddWatch()
+    {
+        var pick = PickUnit(Lang.T("알림 받을 기체 추가", "Add a vehicle to watch"), Lang.T("추가", "Add"), true, null); if (pick == null) return;
         var ex = watch.FirstOrDefault(w => w.Unit == pick[0]);
         if (ex != null) { if (!ex.On) ToggleWatch(ex); if (!wList.Items.Contains(ex)) SetKind(0); wList.SelectedItem = ex; return; }
         watch.Add(new WatchItem { Unit = pick[0], Name = pick[1].StartsWith(Lang.T("코드 그대로 추가: ", "Add this code: ")) ? pick[0] : pick[1], Tag = pick[2], On = true, Ground = pick.Length > 4 && pick[4] == "지상" });
@@ -1276,8 +1469,10 @@ partial class MainForm
     IEnumerable<SkinPost> ViewPosts()
     {
         var w = watch.FirstOrDefault(x => x.Unit == viewUnit); var l = alertState.Posts.Where(InView);
-        if (!sortDl) return l.Where(p => !p.Dl).OrderByDescending(p => p.Created);
-        long cut = w == null ? long.MaxValue : AlertCore.DlCutoff(alertState.Older, w); if (cut == long.MaxValue) cut = -1;
+        // 닮은 기체까지 볼 때는 모두 다 불러온 날짜까지만 (내리는 동안 위쪽에 끼어들지 않게)
+        long day = twinOn && !sortDl && w != null ? AlertCore.Cutoff(alertState.Older, ViewSet, false) : -1; if (day == long.MaxValue) day = -1;
+        if (!sortDl) return l.Where(p => !p.Dl && p.Created >= day).OrderByDescending(p => p.Created);
+        long cut = w == null ? long.MaxValue : AlertCore.DlCutoff(alertState.Older, ViewSet); if (cut == long.MaxValue) cut = -1;
         return l.Where(p => p.Downloads >= cut).OrderByDescending(p => p.Downloads).ThenByDescending(p => p.Created);
     }
     void AskOlder() { if (!olderBusy && !olderAsked && olderError == null && autoOlder && (!NoActivate || TrayTest)) { olderAsked = true; Ui(delegate { olderAsked = false; StartOlder(); }); } }
@@ -1295,7 +1490,7 @@ partial class MainForm
         if (sel >= 0) { pList.SelectedIndex = sel; if (top >= 0 && top < pList.Items.Count) pList.TopIndex = top; }
         else if (pList.Items.Count > 0) pList.SelectedIndex = 0;
         aOpenBtn.Enabled = aBigBtn.Enabled = pList.SelectedItem is SkinPost; rowStat.Clear(); wList.Invalidate();
-        var uw = watch.FirstOrDefault(x => x.Unit == viewUnit); if (sortDl && uw != null && AlertCore.DlCutoff(alertState.Older, uw) == long.MaxValue) AskOlder();   // 다운로드순은 고르자마자 사이트에서 가져온다
+        var uw = watch.FirstOrDefault(x => x.Unit == viewUnit); if (uw != null && (sortDl || twinOn) && ViewSet.Any(u => AlertCore.NotAsked(alertState.Older, u, sortDl))) AskOlder();   // 다운로드순과 닮은 기체는 고르자마자 사이트에서 가져온다
         ShowRight(); grid.Selected = pList.SelectedIndex; grid.Sync(); grid.Invalidate();
         if (aEmpty.Visible)
         {
@@ -1317,15 +1512,23 @@ partial class MainForm
         for (int i = 0; i < pList.Items.Count; i++) if (pList.Items[i] is SkinPost && ((SkinPost)pList.Items[i]).Id == id) { pList.SelectedIndex = i; if (bigView) grid.Show(i); return; }
     }
 
+    static string TwinWait { get { return Lang.T("닮은 기체 스킨을 찾는 중… (10초쯤)", "Looking for skins of look-alike vehicles… (about 10 seconds)"); } }
     void UpdateAlertInfo()
     {
         if (aHead == null) return;
         int n = alertState.Posts.Count(p => p.New), nv = alertState.Posts.Count(p => p.New && InView(p)); var vw = watch.FirstOrDefault(w => w.Unit == viewUnit);
         string head = vw != null ? vw.Name : (viewNation != null ? Lang.Nation(viewNation) + " " : viewKind == 0 ? Lang.T("전체 ", "All ") : "") + (viewKind == 1 ? Lang.T("공중 ", "Aircraft ") : viewKind == 2 ? Lang.T("지상 ", "Ground Vehicle ") : "") + Lang.T("스킨", "Skins");
         aAlertBtn.Visible = vw != null; if (vw != null) aAlertBtn.Text = vw.On ? Lang.T("알림 끄기", "Turn alerts off") : Lang.T("알림 켜기", "Turn alerts on");
+        int tn = AlertCore.TwinsOf(viewUnit).Length; aTwinBtn.Visible = vw != null && tn > 0; aTwinBtn.Text = twinOn ? Lang.T("내 기체만 보기", "Only my vehicle") : Lang.T("닮은 기체도 보기 (", "Show look-alikes (") + tn + ")"; aTwinPick.Visible = vw != null; aTwinPick.Text = tn > 0 ? Lang.T("고르기", "Choose…") : Lang.T("닮은 기체 추가", "Add look-alikes"); aTwinPick.Width = S(tn > 0 ? (Lang.En ? 82 : 66) : 120); aTwinGap.Visible = tn > 0; var tb = aTwinPick.Parent.Controls; if (tb.GetChildIndex(aTwinPick) != 0 || tb.GetChildIndex(aTwinGap) != 1 || tb.GetChildIndex(aTwinBtn) != 2) { tb.SetChildIndex(aTwinPick, 0); tb.SetChildIndex(aTwinGap, 1); tb.SetChildIndex(aTwinBtn, 2); }   // 숨겼다 처음 보일 때 순서가 바뀐다
+        aTwinBtn.ForeColor = twinOn ? CAccentText : CSub; aTwinBtn.BackColor = twinOn ? CNavSel : CBg;
         if (nv > 0) aHead.Set(head, Lang.T("새 글 ", "New: ") + nv + Lang.T("개", ""), CNavSel, CAccentText); else aHead.Set(head, alertState.Posts.Count(InView) + Lang.T("개", ""), CPillOff, CSub);
         aInfo.ForeColor = CSub;
-        if (!watch.Any(w => w.On)) aInfo.Text = Lang.T("왼쪽에서 기체를 고르고 [알림 켜기]를 눌러 주세요.", "Choose a vehicle on the left and press [Turn alerts on].");
+        if (doneText != null && doneUntil == DateTime.MaxValue && InFront) doneUntil = DateTime.Now.AddSeconds(30);   // 자리를 비운 동안 넣은 것은 돌아온 뒤부터 30초
+        if (doneText != null && DateTime.Now >= doneUntil) doneText = null;
+        if (doneText != null) { aInfo.ForeColor = CAccentText; aInfo.Text = doneText; }
+        else if (!watch.Any(w => w.On) && !twinOn) aInfo.Text = Lang.T("왼쪽에서 기체를 고르고 [알림 켜기]를 눌러 주세요.", "Choose a vehicle on the left and press [Turn alerts on].");
+        else if (vw != null && twinOn && olderError == null && ViewSet.Any(u => AlertCore.NotAsked(alertState.Older, u, sortDl))) { aInfo.ForeColor = CAccentText; aInfo.Text = TwinWait; }
+        else if (vw != null && twinOn) aInfo.Text = Lang.T("받으면 내 기체에서도 나오게 맞춰 넣어요  ·  닮은 기체: ", "Skins you install are adapted to your vehicle  ·  Look-alikes: ") + UnitLabels(AlertCore.TwinsOf(viewUnit).ToList(), Lang.En ? 2 : 4);
         else if (vw != null && !vw.On) aInfo.Text = Lang.T("이 기체는 알림이 꺼져 있어서 새 스킨을 확인하지 않아요.", "Alerts are off for this vehicle, so new skins are not checked.");
         else if (checking) aInfo.Text = Lang.T("워썬더 라이브를 확인하는 중…", "Checking War Thunder Live…") + AlertCore.Progress;
         else if (alertError != null) { aInfo.ForeColor = CWarn; aInfo.Text = alertError + (nextCheck < DateTime.MaxValue ? "  ·  " + nextCheck.ToString("HH:mm") + Lang.T("에 다시 확인해요", " - next try") : ""); }
@@ -1364,13 +1567,31 @@ partial class MainForm
 
     string SubText(SkinPost p, bool withNames)
     {
+        // 닮은 기체도 볼 때: 내 기체용이 아닌 글에는 어느 기체용인지 적는다
+        if (twinOn && viewUnit != null && !p.Units.Contains(viewUnit)) return Lang.T("", "For ") + UnitLabels(p.Units.Where(u => ViewSet.Contains(u)).Take(2).ToList()) + Lang.T("용", "") + "  ·  " + SubTail(p);
         var names = p.Units.Select(u => { var w = watch.FirstOrDefault(x => x.Unit == u); return w == null ? null : w.Name; }).Where(x => x != null);
-        return (withNames ? string.Join(", ", names) + "  ·  " : "") + When(p.Created) + (p.Downloads >= 0 ? "  ·  ↓ " + AlertCore.Count(p.Downloads) : "") + (p.Size > 0 ? "  ·  " + Math.Max(1, p.Size / 1048576) + " MB" : "") + "  ·  " + p.Author;
+        return (withNames ? string.Join(", ", names) + "  ·  " : "") + SubTail(p);
+    }
+    static string SubTail(SkinPost p)
+    {
+        return When(p.Created) + (p.Downloads >= 0 ? "  ·  ↓ " + AlertCore.Count(p.Downloads) : "") + (p.Size > 0 ? "  ·  " + Math.Max(1, p.Size / 1048576) + " MB" : "") + "  ·  " + p.Author;
     }
 
+    void DrawDelBtn(Graphics g, Rectangle b)
+    {
+        using (var path = Gfx.Round(b, S(4))) using (var pn = new Pen(COff)) g.DrawPath(pn, path);
+        TextRenderer.DrawText(g, Lang.T("삭제", "Delete"), smallFont, b, CWarn, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+    }
     void DrawGetBtn(Graphics g, SkinPost p, Rectangle b)
     {
-        bool busy = p.Progress >= 0; string bt = busy ? Lang.T("받는 중 ", "Getting ") + p.Progress + "%" : !p.IsZip() ? Lang.T("글에서 받기", "Open post") : p.Installed ? Lang.T("✓ 다시 받기", "✓ Get again") : Lang.T("받아서 넣기", "Install");
+        bool busy = p.Progress >= 0, wait = !busy && ready.Any(r => r.Key.Id == p.Id);   // wait = 다 받아서 넣기만 하면 됨
+        if (wait)
+        {
+            Gfx.Fill(g, CAccent, new RectangleF(b.X, b.Y, b.Width, b.Height), S(4));
+            TextRenderer.DrawText(g, Lang.T("다 받음 · 넣기", "Ready · Add"), smallFont, b, CDark, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            return;
+        }
+        string bt = busy ? Lang.T("받는 중 ", "Getting ") + p.Progress + "%" : !p.IsZip() ? Lang.T("글에서 받기", "Open post") : p.Installed ? Lang.T("✓ 다시 받기", "✓ Get again") : Lang.T("받아서 넣기", "Install");
         using (var path = Gfx.Round(b, S(4)))
         {
             using (var pn = new Pen(p.Installed || !p.IsZip() ? COff : CAccentText)) g.DrawPath(pn, path);
@@ -1401,7 +1622,7 @@ partial class MainForm
         g.SmoothingMode = SmoothingMode.AntiAlias;
         if (p.Seen) Dim(g, pic);
         if (p.New && !p.Seen) Gfx.Pill(g, Lang.T("새 글", "New"), smallFont, CNavSel, CAccentText, pic.X + S(10), pic.Y + S(20), sc, false);
-        var b = grid.ButtonOf(c); DrawGetBtn(g, p, b); var tf = TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        var b = grid.ButtonOf(c); DrawGetBtn(g, p, b); if (p.CanDelete) { b = grid.DelOf(c); DrawDelBtn(g, b); } var tf = TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
         TextRenderer.DrawText(g, p.Title, pList.Font, new Rectangle(c.X + S(12), pic.Bottom + S(8), c.Width - S(24), S(28)), p.Seen ? CMuted : CFg, tf);
         TextRenderer.DrawText(g, SubText(p, viewUnit == null), smallFont, new Rectangle(c.X + S(12), b.Y, b.X - c.X - S(24), b.Height), p.Seen ? CMuted : CSub, tf);
         if (sel) using (var pn = new Pen(CAccent, S(2))) g.DrawRectangle(pn, c.X + 1, c.Y + 1, c.Width - 2, c.Height - 2);
@@ -1424,7 +1645,7 @@ partial class MainForm
             if (!thumbTried.Contains(p.Id) && !thumbAsked) { thumbAsked = true; Ui(delegate { thumbAsked = false; LoadThumbs(); }); }
             Gfx.Fill(g, CField, pic, S(4)); using (var f = Gfx.IconFont(14f)) TextRenderer.DrawText(g, "\uEB9F", f, pic, CMuted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter); }
 
-        var b = new Rectangle(e.Bounds.Right - S(128), mid - S(17), S(114), S(34)); DrawGetBtn(g, p, b);
+        var b = new Rectangle(e.Bounds.Right - S(128), mid - S(17), S(114), S(34)); DrawGetBtn(g, p, b); if (p.CanDelete) { b = new Rectangle(b.X - S(66), b.Y, S(60), b.Height); DrawDelBtn(g, b); }
 
         int tx = pic.Right + S(14), right = b.X - S(12);
         if (p.Seen) Dim(g, pic);
@@ -1439,26 +1660,26 @@ partial class MainForm
     void DrawMore(Graphics g, Rectangle r)
     {
         using (var bg = new SolidBrush(CBg)) g.FillRectangle(bg, r);
-        var w = watch.FirstOrDefault(x => x.Unit == viewUnit); bool done = w != null && AlertCore.OlderDone(alertState.Older, w, sortDl);
+        var w = watch.FirstOrDefault(x => x.Unit == viewUnit); bool done = w != null && AlertCore.OlderDone(alertState.Older, ViewSet, sortDl);
         string a = w == null ? (sortDl ? Lang.T("기체를 하나 고르면 사이트 전체에서 많이 받은 순으로 나와요", "Choose a vehicle to see the most downloaded skins on the whole site") : Lang.T("기체를 하나 고르면 한 달보다 오래된 스킨도 볼 수 있어요", "Choose a vehicle to see skins older than a month")) : done ? (pList.Items.Count > 1 ? Lang.T("워썬더 라이브에 있는 스킨이 다 나왔어요", "That's every skin on War Thunder Live") : Lang.T("워썬더 라이브에 올라온 ", "No skins on War Thunder Live for ") + w.Name + Lang.T(" 스킨이 없어요", ""))
-            : olderError != null ? Lang.T("스킨을 더 불러오지 못했어요. 누르면 다시 해요\n", "Could not load more skins. Click to try again\n") + olderError : Lang.T("스킨을 더 불러오는 중…", "Loading more skins…");
+            : olderError != null ? Lang.T("스킨을 더 불러오지 못했어요. 누르면 다시 해요\n", "Could not load more skins. Click to try again\n") + olderError : twinOn && ViewSet.Any(u => AlertCore.NotAsked(alertState.Older, u, sortDl)) ? TwinWait : Lang.T("스킨을 더 불러오는 중…", "Loading more skins…");
         TextRenderer.DrawText(g, a, smallFont, r, olderError != null && !done && w != null ? CWarn : CSub, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         if (w != null && !done) AskOlder();
     }
     void StartOlder()
     {
-        var w = watch.FirstOrDefault(x => x.Unit == viewUnit); if (w == null || olderBusy || !Visible || curPage != AlertPage || AlertCore.OlderDone(alertState.Older, w, sortDl)) return;
-        olderBusy = true; pList.Invalidate(); string unit = w.Unit; bool dl = sortDl; long cut = AlertCore.DlCutoff(alertState.Older, w);
-        var ask = new WatchItem { Unit = w.Unit, Tag = w.Tag }; var st = alertState.Older.Where(k => k.Key.StartsWith(unit + "|")).ToDictionary(k => k.Key, k => k.Value);
-        var have = new HashSet<long>(alertState.Posts.Where(p => p.Units.Contains(unit) && (dl ? p.Downloads >= cut : !p.Dl)).Select(p => p.Id));
+        var w = watch.FirstOrDefault(x => x.Unit == viewUnit); if (w == null || olderBusy || !Visible || curPage != AlertPage || AlertCore.OlderDone(alertState.Older, ViewSet, sortDl)) return;
+        olderBusy = true; pList.Invalidate(); string unit = w.Unit; bool dl = sortDl, twin = twinOn; var units = ViewSet; long cut = AlertCore.DlCutoff(alertState.Older, units);
+        var st = alertState.Older.Where(k => units.Contains(k.Key.Split('|')[0])).ToDictionary(k => k.Key, k => k.Value);
+        var have = new HashSet<long>(alertState.Posts.Where(p => p.Units.Any(u => units.Contains(u) && alertState.Exact.Contains(u)) && (dl ? p.Downloads >= cut : !p.Dl)).Select(p => p.Id));
         ThreadPool.QueueUserWorkItem(delegate
         {
-            var r = AlertCore.LoadOlder(ask, st, have, dl);
+            var r = AlertCore.LoadOlder(units, st, have, dl);
             Ui(delegate
             {
                 olderBusy = false; var now = watch.FirstOrDefault(x => x.Unit == unit); if (now == null) return;
-                if (viewUnit == unit && sortDl == dl) olderError = r.Error;
-                AlertCore.MergeOlder(alertState, now, r, dl);
+                if (viewUnit == unit && sortDl == dl && twinOn == twin) olderError = r.Error;
+                AlertCore.MergeOlder(alertState, watch, r, dl);
                 try { AlertCore.SaveState(alertDir, alertState); } catch { }
                 FillPosts(); UpdateAlertInfo(); LoadThumbs();
             });
@@ -1517,6 +1738,7 @@ partial class MainForm
         var v = new PostViewer(p, SubText(p, true), sc, Btn, MakePrimary, delegate { OpenUrl(AlertCore.PostUrl(p.Id)); }) { Icon = Icon, StartPosition = FormStartPosition.Manual, Size = new Size(w, h) };
         v.Location = NoActivate ? new Point(-6000, -5000) : new Point(wa.X + (wa.Width - w) / 2, wa.Y + (wa.Height - h) / 2);
         v.FormClosed += delegate { if (viewer == v) viewer = null; };
+        v.Activated += delegate { if (ready.Count > 0 || failText != null) Ui(ShowWaiting); };
         viewer = v; v.Show(this);
         if (!p.Seen) { p.Seen = true; RedrawPost(p); try { AlertCore.SaveState(alertDir, alertState); } catch { } }
     }
@@ -1532,13 +1754,14 @@ partial class MainForm
     }
     void GetPost(SkinPost p)
     {
+        p.Want = viewUnit;
         if (!p.IsZip())
         {
             if (MessageBox.Show(this, Lang.T("이 스킨은 zip 파일이 아니라서 바로 넣을 수 없습니다.\n(파일: ", "This skin is not a zip file, so it can't be installed directly.\n(file: ") + (p.FileName == "" ? Lang.T("없음", "none") : p.FileName) + Lang.T(")\n\n글을 열까요? 받은 파일은 압축을 풀고 [스킨 → + 스킨 추가 → 폴더]로 넣으면 됩니다.", ")\n\nOpen the post? Extract the file you download, then add it with [Skins → + Add skin → folder]."), Text, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes) Process.Start(AlertCore.PostUrl(p.Id));
             return;
         }
+        if (ready.Any(r => r.Key.Id == p.Id)) { InstallReady(); return; }
         if (downloading != null) { if (downloading != p) MessageBox.Show(this, Lang.T("다른 스킨을 받는 중입니다. 끝난 다음 다시 눌러 주세요.", "Another skin is downloading. Try again when it is done."), Text, MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
-        if (ready.Any(r => r.Key == p)) { InstallReady(); return; }
         downloading = p; p.Progress = 0; RedrawPost(p);
         string name = new string(p.FileName.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray());
         string zip = Path.Combine(Path.GetTempPath(), "wtsel_dl_" + DateTime.Now.Ticks, name);
@@ -1547,37 +1770,105 @@ partial class MainForm
             string err = null;
             try { AlertCore.Download(p.FileLink, zip, 2000000000L, delegate (int pc) { Ui(delegate { if (p.Progress >= 0) { p.Progress = pc; RedrawPost(p); } }); }); }
             catch (Exception ex) { err = AlertCore.ErrText(ex); DeleteTemp(zip); }
-            Ui(delegate
-            {
-                downloading = null; p.Progress = -1; RedrawPost(p);
-                if (err != null)
-                {
-                    if (Visible) MessageBox.Show(this, Lang.T("스킨을 받지 못했습니다.\n\n", "Could not download the skin.\n\n") + err, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    else Balloon(Lang.T("스킨을 받지 못했어요", "Skin download failed"), p.Title + "\n" + err, delegate { ShowFromTray(AlertPage); });
-                    return;
-                }
-                ready.Add(new KeyValuePair<SkinPost, string>(p, zip));
-                if (Visible && WindowState != FormWindowState.Minimized) Safe(InstallReady);
-                else Balloon(Lang.T("스킨을 다 받았어요", "Skin downloaded"), p.Title + Lang.T("\n누르면 게임에 넣습니다.", "\nClick to put it in the game."), delegate { ShowFromTray(AlertPage); });
-            });
+            Ui(delegate { Downloaded(p, zip, err); });
         });
     }
 
+    // 다 받으면 묻지 않고 바로 넣는다. 묻는 것은 고른 기체에서 안 나오는 스킨일 때뿐이고, 그때는 이 창을 볼 때까지 기다린다
+    string failText, doneText, tellDone; DateTime doneUntil; bool readyTold;   // 넣지 못한 내용 / 넣은 내용 (단추 위 줄) / 풍선으로 알릴 내용 / 풍선을 이미 띄웠는지
+    bool quiet, askLater; readonly HashSet<long> mustAsk = new HashSet<long>();   // quiet = 묻지 않고 넣는 중, askLater = 물어봐야 하는데 창을 안 보고 있음, mustAsk = 그래서 기다리는 글
+    void Downloaded(SkinPost p, string zip, string err)
+    {
+        downloading = null; p.Progress = -1;
+        if (err != null) { failText = Lang.T("스킨을 받지 못했습니다.\n\n", "Could not download the skin.\n\n") + p.Title + "\n\n" + err; readyTold = false; }
+        else ready.Add(new KeyValuePair<SkinPost, string>(p, zip));
+        RedrawPost(p); Safe(InstallReady);
+        if (InFront) ShowWaiting(); else TellReady();
+    }
+    // 사용자가 이 프로그램을 보고 있을 때만 참. 게임이나 다른 창을 쓰는 동안에는 창을 띄우지 않고 기다린다
+    public static Func<Form> FrontForm = delegate { return ActiveForm; };   // 점검용으로 바꿀 수 있음
+    bool InFront { get { var a = FrontForm(); return Visible && WindowState != FormWindowState.Minimized && a != null && (a == this || a == viewer); } }
+    // 창으로 돌아왔을 때(알트탭 포함) 기다리던 것을 보여 준다
+    void ShowWaiting()
+    {
+        if (!InFront || installingReady) return;
+        tellDone = null;
+        if (failText != null) { string t = failText; failText = null; Ask(this, t, MessageBoxButtons.OK, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1); }
+        Safe(InstallReady);
+    }
+    // 창을 안 보고 있으면 풍선으로 한 번만 (전투 중이면 끝난 뒤에)
+    void TellReady()
+    {
+        if (readyTold || (ready.Count == 0 && failText == null && tellDone == null) || AlertCore.InBattle()) return;
+        readyTold = true; string d = tellDone; tellDone = null; Action open = delegate { ShowFromTray(AlertPage); };
+        if (failText != null) Balloon(Lang.T("스킨을 넣지 못했어요", "Skin was not added"), failText, open);
+        else if (ready.Count > 0) Balloon(Lang.T("스킨을 다 받았어요", "Skin downloaded"), ready[ready.Count - 1].Key.Title + Lang.T("\n고른 기체용이 아니에요. 누르면 넣을지 물어봅니다.", "\nIt is not for the vehicle you chose. Click to decide."), open);
+        else Balloon(Lang.T("스킨을 넣었어요", "Skin added"), d, open);
+    }
+
     bool installingReady;
-    // 창이 보이고 전투 중이 아닐 때만 (확인 창이 게임을 가리지 않게)
+    // 창이 숨어 있거나 게임이 전투 중이어도 넣을 수 있다 (UserSkins 폴더에 파일만 넣는다)
     void InstallReady()
     {
-        if (installingReady || !Visible || WindowState == FormWindowState.Minimized || ready.Count == 0 || AlertCore.InBattle()) return;
-        installingReady = true;
+        if (installingReady || ready.Count == 0) return;
+        installingReady = true; int i = 0;
         try
         {
-            while (ready.Count > 0)
+            while (i < ready.Count)
             {
-                var r = ready[0]; ready.RemoveAt(0);
-                try { if (InstallSkins(new[] { r.Value }).Count > 0) { r.Key.Installed = true; AlertCore.SaveState(alertDir, alertState); } }
-                finally { DeleteTemp(r.Value); }
+                var r = ready[i]; if (mustAsk.Contains(r.Key.Id) && !InFront) { i++; continue; }
+                ready.RemoveAt(i); askLater = false; quiet = true;
+                try { wantUnits = r.Key.Want != null ? new List<string> { r.Key.Want } : r.Key.Units; var nf = InstallSkins(new[] { r.Value }); if (nf.Count > 0) { r.Key.Installed = true; r.Key.Folders = nf.Concat(r.Key.Folders).Distinct(StringComparer.OrdinalIgnoreCase).Where(x => Directory.Exists(Path.Combine(UserSkinsDir, x))).ToList(); AlertCore.SaveState(alertDir, alertState); } }
+                finally
+                {
+                    wantUnits = null; quiet = false;
+                    if (askLater) { ready.Insert(i++, r); mustAsk.Add(r.Key.Id); readyTold = false; } else { mustAsk.Remove(r.Key.Id); DeleteTemp(r.Value); }
+                }
             }
         }
-        finally { installingReady = false; pList.Invalidate(); }
+        finally { installingReady = false; pList.Invalidate(); grid.Invalidate(); UpdateAlertInfo(); }
+    }
+    // ---------- 넣은 스킨 지우기 ----------
+    // 폴더 이름을 적어 두지 않은 글 (1.5.2 전에 넣은 것): 파일 이름으로 찾는다. 다른 글이 넣은 폴더는 뺀다
+    List<string> GuessFolders(SkinPost p, List<string> dirs)
+    {
+        string n = SkinCore.CleanName(Path.GetFileNameWithoutExtension(p.FileName ?? "")); if (n == "") return new List<string>();
+        var taken = new HashSet<string>(alertState.Posts.Where(x => x != p).SelectMany(x => x.Folders).Concat(alertState.Posts.Where(x => x != p && x.Installed).Select(x => SkinCore.CleanName(Path.GetFileNameWithoutExtension(x.FileName ?? "")))), StringComparer.OrdinalIgnoreCase); taken.Remove(n);
+        return dirs.Where(d => !taken.Contains(d) && (string.Equals(d, n, StringComparison.OrdinalIgnoreCase) || Enumerable.Range(1, Math.Max(0, d.Length - 1)).Any(i => d[i] == '_' && i == d.IndexOf('_') && d.Substring(0, i).Any(char.IsDigit) && string.Equals(d, SkinCore.FolderName(d.Substring(0, i), n, 2), StringComparison.OrdinalIgnoreCase)))).ToList();
+    }
+    // 스킨 폴더가 없어졌으면 (스킨 화면이나 탐색기에서 지움) 다시 [받아서 넣기]로
+    void SyncInstalled()
+    {
+        if (alertState == null || !Directory.Exists(UserSkinsDir)) return; bool ch = false; List<string> dirs = null;
+        foreach (var p in alertState.Posts.Where(x => x.Installed))
+        {
+            if (p.Folders.Count == 0) { if (dirs == null) dirs = Directory.GetDirectories(UserSkinsDir).Select(Path.GetFileName).ToList(); p.Folders = GuessFolders(p, dirs); ch |= p.Folders.Count > 0; continue; }
+            int c0 = p.Folders.Count; p.Folders = p.Folders.Where(x => Directory.Exists(Path.Combine(UserSkinsDir, x))).ToList(); if (p.Folders.Count == 0) p.Installed = false; ch |= p.Folders.Count != c0;
+        }
+        if (!ch) return; try { AlertCore.SaveState(alertDir, alertState); } catch { } if (pList != null) { pList.Invalidate(); grid.Invalidate(); }
+    }
+    void DeletePost(SkinPost p)
+    {
+        SyncInstalled(); if (!p.CanDelete) return;
+        if (p.Folders.Count == 0)
+        {
+            if (Ask(this, Lang.T("이 스킨의 폴더를 찾지 못했어요. 이미 지웠거나 폴더 이름이 바뀐 것 같아요.\n\n스킨 화면을 열어서 직접 찾아볼까요?", "The folder of this skin was not found. It may be deleted already, or renamed.\n\nOpen the Skins page to look for it?"), MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button1) == DialogResult.Yes) ShowPage(3);
+            return;
+        }
+        var fs = p.Folders.ToList();
+        if (!AskDelete(this, string.Join("\n", fs.Select(x => "'" + x + "'")) + Lang.T("\n\n이 스킨을 지울까요?\n\n폴더가 휴지통으로 갑니다. (휴지통에서 되살릴 수 있습니다)", "\n\nDelete this skin?\n\nIts folder goes to the Recycle Bin. (You can restore it from there.)"))) return;
+        try { foreach (var x in fs) FileSystem.DeleteDirectory(Path.Combine(UserSkinsDir, x), UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin); }
+        finally { RefreshSkins(null); RedrawPost(p); }
+        doneText = Lang.T("✓ 지웠어요: ", "✓ Deleted: ") + string.Join(", ", fs.Take(2)) + Lang.T("  ·  휴지통에서 되살릴 수 있어요", "  ·  You can restore it from the Recycle Bin"); doneUntil = DateTime.Now.AddSeconds(30); UpdateAlertInfo();
+    }
+    // 묻지 않고 넣은 결과. 창 대신 단추 위 줄에 적고, 창을 안 보고 있으면 풍선으로 알린다
+    void QuietResult(List<string> done, List<string> problems)
+    {
+        if (done.Count > 0)
+        {
+            doneText = Lang.T("✓ 넣었어요: ", "✓ Added: ") + string.Join(", ", done.Take(2)) + (done.Count > 2 ? Lang.T(" 외 " + (done.Count - 2) + "개", " and " + (done.Count - 2) + " more") : "") + (quietFit ? Lang.T("  ·  내 기체에 맞춤", "  ·  adapted to your vehicle") : "") + (string.IsNullOrEmpty(quietAlso) ? "" : Lang.T("  ·  같이 나오는 기체: ", "  ·  also on: ") + quietAlso) + Lang.T("  ·  게임에서는 도색 화면의 새로고침(↻)", "  ·  In the game, press refresh (↻) in customization");
+            doneUntil = InFront ? DateTime.Now.AddSeconds(30) : DateTime.MaxValue; if (!InFront) { tellDone = string.Join(", ", done.Take(2)) + Lang.T("\n게임에서는 도색 화면의 새로고침(↻)을 누르면 나와요.", "\nIn the game, press refresh (↻) in the customization screen."); readyTold = false; }
+        }
+        if (problems.Count > 0) { failText = Lang.T("스킨을 넣지 못했습니다.\n\n", "The skin was not added.\n\n") + string.Join("\n", problems.Select(x => "  • " + x)); readyTold = false; }
     }
 }

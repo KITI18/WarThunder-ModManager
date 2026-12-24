@@ -70,6 +70,8 @@ static class Lang
         "  • Drop skin zip files on the Skins page. They are sorted into one folder per vehicle (e.g. F-15EX_Name) in the game's UserSkins folder. The game can stay open.\n" +
         "  • A skin for several vehicles gets one folder per vehicle, but identical picture files use disk space only once.\n" +
         "  • Press refresh (↻) next to the user skins in the game's customization screen to see them. Name in the list = folder name.\n" +
+        "  • Switch between [All], [Air] and [Ground], then click a nation or vehicle to see only its skins. A skin for vehicles of several nations is listed under each of them.\n" +
+        "  • Delete a skin with ✕ on its row, the Delete key, or the [Delete] button. You are asked first, and it goes to the Recycle Bin.\n" +
         "  • Extract rar/7z files first, then use [+ Add skin → folder].\n\n" +
         "■ Skin Alerts\n" +
         "  • Vehicles with alerts on are checked on War Thunder Live every 30 minutes, and you are told when a new skin appears. Add vehicles with [+ Add vehicle].\n" +
@@ -83,7 +85,13 @@ static class Lang
         "  • After you close the window it stays as an icon at the right of the taskbar and keeps checking. To close it completely, right-click the icon → Exit.\n" +
         "  • Alerts are held during a battle and shown afterwards.\n" +
         "  • Files are downloaded only when you press [Install], and sorted into folders per vehicle.\n" +
-        "  • Skins whose author did not tag the vehicle may not be found.\n\n" +
+        "  • You can play while a skin downloads. It is added right away, without asking. Only if the skin will not show up on the vehicle you chose, you are asked when you come back to this window.\n" +
+        "  • To remove a skin you installed, press [Delete] next to [Get again]. Its folder goes to the Recycle Bin.\n" +
+        "  • Skins are found with the same vehicle filter as War Thunder Live (Country / Type / Class / Vehicle), so only skins for the chosen vehicle appear.\n" +
+        "  • With a vehicle chosen, [Show look-alikes] also lists skins of vehicles with the same or nearly the same shape. Skins you install are adapted to your vehicle. On vehicles that differ a little, the pattern may be off in places.\n" +
+        "  • Use [Choose…] next to it to add or remove look-alikes yourself. If a vehicle you add has a different shape, the pattern may be far off.\n" +
+        "  • If a downloaded skin is not for the vehicle you chose and cannot be adapted, you are told before it is added.\n" +
+        "  • Skins whose vehicle the site did not recognise are missing from its filter and may not appear.\n\n" +
         "■ Other\n" +
         "  • The gear button at the top right changes the language, the game folder, and the hangar, sound pack and kill sound folders.\n" +
         "  • If a game update resets your settings, the status line shows it. Press [Apply] again.\n" +
